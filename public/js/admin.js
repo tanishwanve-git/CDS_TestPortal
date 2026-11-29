@@ -1174,11 +1174,12 @@ async function openAttemptDetail(resultId, kind = 'legacy') {
                         <div class="q-status-dot"></div>
                         <div class="q-text">
                             <strong>Q${i+1}. ${escHtml(truncate(q.question_text, 120))}</strong>
-                            ${q.image_url ? ` <a href="${escHtml(q.image_url)}" target="_blank" rel="noopener">view image</a>` : ''}
                             <div style="margin-top:4px">
                                 Answered <span class="given">${escHtml(optLabel)}</span>
                                 ${!q.is_skipped && !q.is_correct ? ` · correct: <strong>${escHtml(q.correct_answer)}</strong>` : ''}
                             </div>
+                            <button type="button" class="q-detail-link"
+                                onclick="openQuestionDetail('${kind === 'mock' ? 'mock' : 'legacy'}-${Number(q.id)}')">View question detail</button>
                         </div>
                         <div class="q-answer-meta">
                             <span>${escHtml(q.section_name || '—')}</span>
@@ -1317,12 +1318,14 @@ async function openQuestionDetail(qid) {
     document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
     document.querySelector(`#questionsTableBody tr[data-qid="${CSS.escape(qid)}"]`)?.classList.add('selected');
 
-    panel.classList.add('open');
     content.innerHTML = '<div class="loading-spinner"><div class="spinner"></div><p>Loading question…</p></div>';
-    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!panel.open) panel.showModal();
+    panel.dataset.loading = qid;
 
     try {
         const q = await apiFetch(`/questions/${encodeURIComponent(qid)}`);
+        // A slower earlier request must not overwrite a question opened after it.
+        if (panel.dataset.loading !== qid) return;
         const s = q.stats || { attempts: 0, correct: 0, skipped: 0, distribution: {} };
         const accuracy = s.attempts ? Math.round((s.correct / s.attempts) * 100) : null;
         const typeLabel = QUESTION_TYPE_LABELS[q.question_type] || q.question_type;
@@ -1451,14 +1454,26 @@ async function openQuestionDetail(qid) {
             ${natResponses}
         `;
     } catch (e) {
+        if (panel.dataset.loading !== qid) return;
         content.innerHTML = `<p class="notice notice-alert">Error loading question: ${escHtml(e.message)}</p>`;
     }
 }
 
 function closeQuestionDetail() {
-    document.getElementById('questionDetail').classList.remove('open');
-    document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
+    document.getElementById('questionDetail').close();
 }
+
+// Esc, the Close button and a click on the backdrop all end here.
+(function wireQuestionDialog() {
+    const dlg = document.getElementById('questionDetail');
+    if (!dlg) return;
+    dlg.addEventListener('close', () => {
+        delete dlg.dataset.loading;
+        document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
+    });
+    // A click on the dialog element itself (not its contents) is the backdrop.
+    dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+})();
 
 // ── CSV Export ────────────────────────────────────────────────────────────────
 
