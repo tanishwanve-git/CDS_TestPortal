@@ -544,7 +544,13 @@ body {
     font-size: 12px;
 }
 
+/* base.css resets every margin to 0, which removes the browser's own
+   `margin: auto` centering for <dialog> — so pin it to the viewport centre. */
 .q-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    height: fit-content;
     width: min(860px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     padding: 0;
