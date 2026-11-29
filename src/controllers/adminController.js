@@ -1518,6 +1518,152 @@ exports.getQuestions = async (req, res) => {
     }
 };
 
+/**
+ * Full detail of one question, opened from the Questions list. `:id` is the
+ * list's own id: "legacy-<Questions.id>" or "mock-<Question_Bank.id>".
+ *
+ * Returns the question itself (text / image, options, answer key, marks) plus
+ * response stats over the caller's students: attempts, correct, and how often
+ * each answer was given.
+ */
+exports.getQuestionDetail = async (req, res) => {
+    try {
+        const pool = await getPool;
+        const m = String(req.params.id || '').match(/^(legacy|mock)-(\d+)$/);
+        if (!m) return res.status(400).json({ message: 'Invalid question id' });
+        const [, kind, id] = m;
+
+        if (kind === 'legacy') {
+            // Legacy tests belong to no department — admin only, as in the list.
+            if (req.access.role !== 'admin') return res.status(404).json({ message: 'Question not found' });
+
+            const [[q]] = await pool.query(`
+                SELECT q.id, q.test_id, q.question_text, q.image_url, q.options, q.correct_answer,
+                       q.question_type, q.marks, q.negative_marks,
+                       t.title AS test_title, s.section_name
+                FROM Questions q
+                JOIN Tests t ON q.test_id = t.id
+                LEFT JOIN Test_Sections s ON q.section_id = s.id
+                WHERE q.id = ?
+            `, [id]);
+            if (!q) return res.status(404).json({ message: 'Question not found' });
+
+            let options = q.options;
+            if (typeof options === 'string') {
+                try { options = JSON.parse(options); } catch (e) { options = null; }
+            }
+
+            const [answerRows] = await pool.query(`
+                SELECT tra.answers
+                FROM Test_Result_Answers tra
+                JOIN Test_Results tr ON tra.result_id = tr.id
+                WHERE tr.test_id = ?
+            `, [q.test_id]);
+
+            const isCorrect = ans => q.question_type === 'NAT'
+                ? String(ans).trim() === String(q.correct_answer).trim()
+                : ans === q.correct_answer;
+
+            let attempts = 0, correct = 0, skipped = 0;
+            const distribution = {};
+            for (const row of answerRows) {
+                let answers = row.answers;
+                if (typeof answers === 'string') {
+                    try { answers = JSON.parse(answers); } catch (e) { continue; }
+                }
+                const ans = answers ? answers[q.id] : undefined;
+                if (!ans) { skipped++; continue; }
+                attempts++;
+                if (isCorrect(ans)) correct++;
+                const key = String(ans).trim();
+                distribution[key] = (distribution[key] || 0) + 1;
+            }
+
+            return res.json({
+                kind,
+                id: `legacy-${q.id}`,
+                question_text: q.question_text,
+                image_url: q.image_url,
+                options,
+                correct_answer: q.correct_answer,
+                question_type: q.question_type,
+                marks: parseFloat(q.marks),
+                negative_marks: parseFloat(q.negative_marks),
+                test_title: q.test_title,
+                section_name: q.section_name,
+                stats: { attempts, correct, skipped, distribution }
+            });
+        }
+
+        // ── Question bank (mock exams) ──────────────────────────────────────
+        const [[q]] = await pool.query(`
+            SELECT id, department, section, source_subject, year, source_question_no,
+                   question_type, correct_answer, answer_min, answer_max,
+                   marks, negative_marks, image_filename, image_url, is_active
+            FROM Question_Bank WHERE id = ?
+        `, [id]);
+        if (!q) return res.status(404).json({ message: 'Question not found' });
+
+        const scope = studentScope(req, 'a.student_id');
+        const scopeExam = examScope(req, 'a.exam_id');
+        const [rows] = await pool.query(`
+            SELECT aq.submitted_answer, aq.is_correct, aq.section_name, e.title AS test_title
+            FROM Attempt_Questions aq
+            JOIN Exam_Attempts a ON aq.attempt_id = a.id AND a.status = 'submitted'
+            JOIN Mock_Exams e ON a.exam_id = e.id
+            WHERE aq.question_id = ? AND ${scope.sql} AND ${scopeExam.sql}
+        `, [id, ...scope.params, ...scopeExam.params]);
+
+        // A HOD only sees bank questions that appeared in their own tests —
+        // the same set the list shows them.
+        if (req.access.role !== 'admin' && !rows.length) {
+            return res.status(404).json({ message: 'Question not found' });
+        }
+
+        let attempts = 0, correct = 0, skipped = 0;
+        const distribution = {};
+        const tests = new Set();
+        const sections = new Set();
+        for (const r of rows) {
+            if (r.test_title) tests.add(r.test_title);
+            if (r.section_name) sections.add(r.section_name);
+            const ans = r.submitted_answer;
+            if (ans === null || ans === undefined || String(ans).trim() === '') { skipped++; continue; }
+            attempts++;
+            if (r.is_correct) correct++;
+            const key = String(ans).trim();
+            distribution[key] = (distribution[key] || 0) + 1;
+        }
+
+        res.json({
+            kind,
+            id: `mock-${q.id}`,
+            question_text: null,
+            image_url: q.image_url,
+            image_filename: q.image_filename,
+            options: null,
+            correct_answer: q.correct_answer,
+            answer_min: q.answer_min === null ? null : parseFloat(q.answer_min),
+            answer_max: q.answer_max === null ? null : parseFloat(q.answer_max),
+            question_type: q.question_type,
+            marks: parseFloat(q.marks),
+            negative_marks: parseFloat(q.negative_marks),
+            department: q.department,
+            source_section: q.section,
+            source_subject: q.source_subject,
+            year: q.year,
+            source_question_no: q.source_question_no,
+            is_active: Boolean(q.is_active),
+            test_title: [...tests].join(', ') || null,
+            section_name: [...sections].join(', ') || null,
+            stats: { attempts, correct, skipped, distribution }
+        });
+    } catch (error) {
+        console.error('Admin Question Detail Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
 // ─── CSV Export ───────────────────────────────────────────────────────────────
 
 /**

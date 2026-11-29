@@ -512,6 +512,41 @@ body {
 
 .q-answer-meta span { display: block; }
 
+/* ══ Question detail ══════════════════════════════════════════════════ */
+.admin-table tbody tr.row-clickable { cursor: pointer; }
+.admin-table tbody tr.row-clickable:focus-visible td {
+    background: var(--surface-2);
+    outline: none;
+}
+.admin-table tbody tr.row-clickable.selected td { background: var(--surface-3); }
+
+.q-detail-text {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--rule);
+    padding: 12px 14px;
+}
+
+.q-detail-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--rule);
+    background: #fff;
+}
+
+.q-detail-image-link {
+    display: inline-block;
+    margin-top: 6px;
+    font-size: 12px;
+}
+
+/* Options that are not the key: an empty marker square */
+.q-answer-row.option .q-status-dot::before { content: ""; }
+
 /* ══ Toasts ═══════════════════════════════════════════════════════════ */
 .toast-container {
     position: fixed;

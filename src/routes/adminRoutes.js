@@ -59,6 +59,7 @@ router.get('/warnings', consoleProtect, adminController.getWarnings);
 
 // Questions analytics
 router.get('/questions', consoleProtect, adminController.getQuestions);
+router.get('/questions/:id', consoleProtect, adminController.getQuestionDetail);
 
 // Export — xlsx by default, ?format=csv for the flat file.
 // Types: roster | matrix | coverage | attempts | violations

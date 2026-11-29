@@ -1267,7 +1267,10 @@ async function loadQuestions(page = 1) {
                 }[q.difficulty] || 'diff-na';
 
                 return `
-                    <tr>
+                    <tr class="row-clickable" tabindex="0" data-qid="${escHtml(q.id)}"
+                        title="View question detail"
+                        onclick="openQuestionDetail(this.dataset.qid)"
+                        onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openQuestionDetail(this.dataset.qid); }">
                         <td class="muted">${((page - 1) * 30) + i + 1}</td>
                         <td style="max-width:280px">
                             <span title="${escHtml(q.question_text)}">${escHtml(truncate(q.question_text, 90))}</span>
@@ -1289,6 +1292,172 @@ async function loadQuestions(page = 1) {
     } catch (e) {
         tbody.innerHTML = `<tr><td colspan="10" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
     }
+}
+
+// Root-relative asset paths ("/questions/...") need the /mock subpath prefix when
+// the portal is served under one; Drive share links need their direct form.
+function assetUrl(url) {
+    if (!url) return '';
+    const drive = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=)([a-zA-Z0-9_-]+)/);
+    if (drive) return `https://drive.google.com/uc?export=view&id=${drive[1]}`;
+    return url.startsWith('/') && subpathMatch ? `${subpathMatch[1]}${url}` : url;
+}
+
+function isImageValue(v) {
+    return typeof v === 'string'
+        && (/^(https?:\/\/|\/).*\.(png|jpe?g|gif|webp|svg)$/i.test(v) || /drive\.google\.com/.test(v));
+}
+
+const QUESTION_TYPE_LABELS = { MCQ: 'Multiple choice', MSQ: 'Multiple select', NAT: 'Numerical answer' };
+
+async function openQuestionDetail(qid) {
+    const panel = document.getElementById('questionDetail');
+    const content = document.getElementById('questionDetailContent');
+
+    document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
+    document.querySelector(`#questionsTableBody tr[data-qid="${CSS.escape(qid)}"]`)?.classList.add('selected');
+
+    panel.classList.add('open');
+    content.innerHTML = '<div class="loading-spinner"><div class="spinner"></div><p>Loading question…</p></div>';
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    try {
+        const q = await apiFetch(`/questions/${encodeURIComponent(qid)}`);
+        const s = q.stats || { attempts: 0, correct: 0, skipped: 0, distribution: {} };
+        const accuracy = s.attempts ? Math.round((s.correct / s.attempts) * 100) : null;
+        const typeLabel = QUESTION_TYPE_LABELS[q.question_type] || q.question_type;
+        const num = v => (v === null || v === undefined ? '—' : String(v));
+
+        // ── Meta ──
+        const meta = [
+            ['Type', `${escHtml(q.question_type)} <span class="sub-text" style="font-weight:400">${escHtml(typeLabel)}</span>`],
+            ['Marks', `+${num(q.marks)}`],
+            ['Negative', q.negative_marks ? `−${num(q.negative_marks)}` : '0'],
+            ['Test', `<span style="font-size:13px">${escHtml(q.test_title) || '—'}</span>`],
+            ['Section', `<span style="font-size:13px">${escHtml(q.section_name) || '—'}</span>`]
+        ];
+        if (q.kind === 'mock') {
+            meta.push(
+                ['Department', escHtml(q.department) || '—'],
+                ['Bank section', `<span style="font-size:13px">${escHtml(q.source_section) || '—'}</span>`],
+                ['Source', `<span style="font-size:13px">${escHtml(q.source_subject) || '—'}${q.year ? ` · ${escHtml(q.year)}` : ''}${q.source_question_no ? ` · Q${escHtml(String(q.source_question_no))}` : ''}</span>`],
+                ['In bank', q.is_active ? 'Active' : 'Inactive']
+            );
+        }
+        meta.push(
+            ['Attempts', num(s.attempts)],
+            ['Correct', num(s.correct)],
+            ['Skipped', num(s.skipped)],
+            ['Accuracy', accuracy === null ? '—' : `${accuracy}%`]
+        );
+
+        // ── Question body ──
+        let body = '';
+        if (q.question_text) {
+            body += `<div class="q-detail-text">${escHtml(q.question_text)}</div>`;
+        }
+        if (q.image_url) {
+            const src = assetUrl(q.image_url);
+            body += `
+                <img class="q-detail-image" src="${escHtml(src)}" alt="Question image"
+                    style="margin-top:${q.question_text ? '10px' : '0'}">
+                <a class="q-detail-image-link" href="${escHtml(src)}" target="_blank" rel="noopener">
+                    Open image in new tab${q.image_filename ? ` (${escHtml(q.image_filename)})` : ''}
+                </a>`;
+        }
+        if (!body) body = '<p class="sub-text">No question text or image stored.</p>';
+
+        // ── Options / answer ──
+        const dist = s.distribution || {};
+        const responses = n => `${n} response${n === 1 ? '' : 's'}`;
+        let answerHtml;
+
+        if (q.question_type === 'NAT') {
+            const range = (q.answer_min !== null && q.answer_min !== undefined && q.answer_max !== null && q.answer_max !== undefined)
+                ? (q.answer_min === q.answer_max ? String(q.answer_min) : `${q.answer_min} to ${q.answer_max}`)
+                : null;
+            answerHtml = `
+                <div class="q-answer-row correct">
+                    <div class="q-status-dot"></div>
+                    <div class="q-text">
+                        <strong>Answer key: ${escHtml(q.correct_answer)}</strong>
+                        ${range && range !== String(q.correct_answer).trim() ? `Accepted range: ${escHtml(range)}` : ''}
+                    </div>
+                </div>`;
+        } else {
+            // Legacy questions store option text; bank questions have their
+            // options printed inside the image, so only the letters are known.
+            let options = q.options;
+            let entries = options && typeof options === 'object' ? Object.entries(options) : [];
+            if (!entries.length) entries = ['A', 'B', 'C', 'D'].map(k => [k, null]);
+
+            const keys = String(q.correct_answer || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+            const isKey = k => keys.includes(String(k).toUpperCase());
+
+            answerHtml = entries.map(([key, value]) => {
+                let label = '';
+                if (value !== null && value !== undefined && value !== '') {
+                    label = isImageValue(value)
+                        ? `<img class="q-detail-image" src="${escHtml(assetUrl(value))}" alt="Option ${escHtml(key)}" style="max-height:120px;margin-top:4px">`
+                        : escHtml(String(value));
+                }
+                const n = dist[key] || 0;
+                return `
+                    <div class="q-answer-row ${isKey(key) ? 'correct' : 'option'}">
+                        <div class="q-status-dot"></div>
+                        <div class="q-text">
+                            <strong>${escHtml(key)}${isKey(key) ? ' · correct answer' : ''}</strong>
+                            ${label}
+                        </div>
+                        <div class="q-answer-meta"><span>${responses(n)}</span></div>
+                    </div>`;
+            }).join('');
+
+            if (!keys.length || !keys.every(k => entries.some(([e]) => String(e).toUpperCase() === k))) {
+                answerHtml += `<p class="sub-text" style="margin-top:6px">Answer key as stored: <strong>${escHtml(q.correct_answer) || '—'}</strong></p>`;
+            }
+        }
+
+        // NAT responses vary freely, so list the most common ones given.
+        let natResponses = '';
+        if (q.question_type === 'NAT') {
+            const top = Object.entries(dist).sort((a, b) => b[1] - a[1]).slice(0, 10);
+            if (top.length) {
+                natResponses = `
+                    <h4 class="detail-subhead">Most common responses</h4>
+                    ${top.map(([ans, n]) => `
+                        <div class="q-answer-row option">
+                            <div class="q-status-dot"></div>
+                            <div class="q-text"><strong>${escHtml(ans)}</strong></div>
+                            <div class="q-answer-meta"><span>${responses(n)}</span></div>
+                        </div>`).join('')}`;
+            }
+        }
+
+        content.innerHTML = `
+            <div class="detail-meta-grid">
+                ${meta.map(([label, value]) => `
+                    <div class="detail-meta-item">
+                        <div class="meta-label">${label}</div>
+                        <div class="meta-value">${value}</div>
+                    </div>`).join('')}
+            </div>
+
+            <h4 class="detail-subhead">Question</h4>
+            ${body}
+
+            <h4 class="detail-subhead">${q.question_type === 'NAT' ? 'Answer' : 'Options'}</h4>
+            ${answerHtml}
+            ${natResponses}
+        `;
+    } catch (e) {
+        content.innerHTML = `<p class="notice notice-alert">Error loading question: ${escHtml(e.message)}</p>`;
+    }
+}
+
+function closeQuestionDetail() {
+    document.getElementById('questionDetail').classList.remove('open');
+    document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
 }
 
 // ── CSV Export ────────────────────────────────────────────────────────────────
