@@ -435,7 +435,37 @@ test('students of one department get the same questions in a different order', a
 test('starting again resumes the open attempt', async () => {
     const res = await api('POST', `/api/tests/mock/${mainId}/start`, students.me1.token, {});
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { attemptId: attempts.me1, resumed: true });
+    const { session_token, ...rest } = res.body;
+    assert.deepEqual(rest, { attemptId: attempts.me1, resumed: true });
+    assert.ok(session_token, 'a resume renews the sign-in too');
+});
+
+test('starting or opening an exam renews the sign-in for 7 days', async () => {
+    // A sign-in that has only a minute left must not run out mid-paper.
+    const { id, email } = students.me2;
+    const almostExpired = jwt.sign({ id, email }, JWT_SECRET, { expiresIn: 60 });
+    const checkFresh = token => {
+        const claims = jwt.verify(token, JWT_SECRET);
+        assert.equal(claims.id, id);
+        assert.equal(claims.email, email);
+        assert.equal(claims.exp - claims.iat, 7 * 24 * 3600);
+    };
+
+    const start = await api('POST', `/api/tests/mock/${mainId}/start`, almostExpired, { acknowledged: true });
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    checkFresh(start.body.session_token);
+
+    const paper = await api('GET', `/api/tests/mock/attempt/${attempts.me2}`, almostExpired);
+    assert.equal(paper.status, 200);
+    checkFresh(paper.body.session_token);
+
+    // The login page's check: valid for the fresh token, not for a dead one.
+    const ok = await api('GET', '/api/auth/session', paper.body.session_token);
+    assert.deepEqual(ok.body, { valid: true, console_only: false });
+    const dead = await api('GET', '/api/auth/session', jwt.sign({ id, email }, JWT_SECRET, { expiresIn: -1 }));
+    assert.deepEqual(dead.body, { valid: false });
+    const hod = await api('GET', '/api/auth/session', hodToken);
+    assert.deepEqual(hod.body, { valid: true, console_only: true });
 });
 
 test('a company attempt cannot be abandoned', async () => {
@@ -583,7 +613,8 @@ test('a late starter still gets the full duration, past the end of the start win
     assert.equal(t.in_progress_attempt_id, start.body.attemptId, 'still offered as a resume');
 
     const resume = await api('POST', `/api/tests/mock/${res.body.id}/start`, students.ph.token, {});
-    assert.deepEqual(resume.body, { attemptId: start.body.attemptId, resumed: true });
+    assert.equal(resume.body.attemptId, start.body.attemptId);
+    assert.equal(resume.body.resumed, true);
 
     const again = await api('GET', `/api/tests/mock/attempt/${start.body.attemptId}`, students.ph.token);
     assert.ok(again.body.attempt.seconds_remaining > 3500, 'clock is not cut at the window end');

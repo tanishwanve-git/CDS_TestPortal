@@ -194,6 +194,10 @@ DB_NAME=cds_portal
 #   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 JWT_SECRET=paste-the-generated-value-here
 
+# Optional: how long a sign-in lasts before the login page asks again.
+# Defaults to 7d. Any jsonwebtoken duration works (12h, 7d, 30d, ...).
+# SESSION_TTL=7d
+
 # From the Google Cloud console — see section 7
 GOOGLE_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=xxxxxxxx
@@ -530,6 +534,16 @@ pm2 restart cds-portal
 `https://mock.example.edu/admin`, restricted to admins and to heads of
 department. It shows student lists, every attempt (legacy and mock), per-question
 responses, proctoring warnings and CSV exports.
+
+### Sign-in sessions
+
+A sign-in lasts **7 days** (set `SESSION_TTL` in `.env` to change it, then
+`pm2 restart cds-portal`). Opening the site during that time goes straight to the
+dashboard (or the console for a HOD/admin with no student account) without
+asking for Google again. Signing out from the dashboard ends it early.
+
+Starting or reopening a mock exam renews the sign-in, so it can never expire in
+the middle of a paper. Changing `JWT_SECRET` signs everyone out at once.
 
 ### Admins
 

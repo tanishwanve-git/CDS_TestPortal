@@ -6,7 +6,7 @@ const { resolveConsoleAccess } = require('../middlewares/adminMiddleware');
 require('dotenv').config();
 const { OAuth2Client } = require('google-auth-library');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'cds_super_secret_key_2026';
+const { JWT_SECRET, signSession } = require('../utils/session');
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 async function checkStudentAuthorization(rawEmail, pool) {
@@ -50,7 +50,7 @@ async function consoleOnlySignIn(email, googleName, pool) {
         await pool.query('UPDATE department_heads SET last_login_at = NOW() WHERE LOWER(email) = ?', [email]);
     }
 
-    const token = jwt.sign({ id: null, email }, JWT_SECRET, { expiresIn: '2h' });
+    const token = signSession({ id: null, email });
     return {
         message: 'Logged in with Google successfully',
         token,
@@ -144,11 +144,7 @@ exports.register = async (req, res) => {
         const newUserId = result.insertId;
 
         // Auto-login: generate token immediately after registration
-        const token = jwt.sign(
-            { id: newUserId, email: cleanEmail },
-            JWT_SECRET,
-            { expiresIn: '2h' }
-        );
+        const token = signSession({ id: newUserId, email: cleanEmail });
 
         res.status(201).json({
             message: 'User registered successfully',
@@ -201,11 +197,7 @@ exports.login = async (req, res) => {
         }
 
         // Generate JWT
-        const token = jwt.sign(
-            { id: user.id, email: user.email },
-            JWT_SECRET,
-            { expiresIn: '2h' }
-        );
+        const token = signSession({ id: user.id, email: user.email });
 
         res.json({
             message: 'Logged in successfully',
@@ -279,11 +271,7 @@ exports.googleLogin = async (req, res) => {
         }
 
         // Generate our own JWT for session management
-        const sessionToken = jwt.sign(
-            { id: user.id, email: user.email },
-            JWT_SECRET,
-            { expiresIn: '2h' }
-        );
+        const sessionToken = signSession({ id: user.id, email: user.email });
 
         res.json({
             message: 'Logged in with Google successfully',
@@ -333,6 +321,42 @@ exports.completeProfile = async (req, res) => {
         });
     } catch (error) {
         console.error('Complete Profile Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
+/**
+ * GET /api/auth/session — is the token this browser holds still good?
+ * The login page calls this on load so a signed-in visitor goes straight to
+ * their home page instead of seeing the Google button again. Always 200, so
+ * the answer never shows up as an error in the browser console.
+ */
+exports.getSession = async (req, res) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!token) return res.json({ valid: false });
+
+    let decoded;
+    try {
+        decoded = jwt.verify(token, JWT_SECRET);
+    } catch (error) {
+        return res.json({ valid: false });
+    }
+    // Only real sign-ins count (a password-reset token is signed with the same
+    // secret but carries a `purpose`).
+    if (decoded.purpose || !decoded.email) return res.json({ valid: false });
+
+    if (decoded.id) return res.json({ valid: true, console_only: false });
+
+    // A console-only token (HOD or admin who is not a student) is only worth
+    // keeping while that console access lasts; otherwise the login page would
+    // send them to a console that turns them away, with no way to switch
+    // accounts.
+    try {
+        const access = await resolveConsoleAccess(decoded.email);
+        res.json(access ? { valid: true, console_only: true } : { valid: false });
+    } catch (error) {
+        console.error('Session check error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
 };

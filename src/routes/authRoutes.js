@@ -7,6 +7,9 @@ const { protect } = require('../middlewares/authMiddleware');
 // Get Public Auth Configuration (e.g. Google Client ID)
 router.get('/config', authController.getConfig);
 
+// Whether the caller's saved session token is still valid (login page auto-redirect)
+router.get('/session', authController.getSession);
+
 // Complete Profile Route for Google Login Users
 router.post('/complete-profile', protect, authController.completeProfile);
 

@@ -1,9 +1,36 @@
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     // Automatically detect if running under /mock or root
     const subpathMatch = window.location.pathname.match(/^(\/mock[^\/]*)/);
     const API_BASE = subpathMatch ? `${subpathMatch[1]}/api` : '/api';
 
     const msgBox = document.getElementById('authMessage');
+
+    // ── Already signed in? Skip the sign-in page ────────────────────────────
+    // The session token lives in localStorage for 7 days. If it is still
+    // good, go straight to the dashboard (or the console for a HOD/admin with
+    // no student account) instead of asking for Google again.
+    const savedToken = localStorage.getItem('token');
+    if (savedToken) {
+        let session = null;
+        try {
+            const res = await fetch(`${API_BASE}/auth/session`, {
+                headers: { 'Authorization': `Bearer ${savedToken}` }
+            });
+            if (res.ok) session = await res.json();
+        } catch { /* server unreachable: keep the token, show sign-in */ }
+
+        if (session && session.valid) {
+            window.location.replace(session.console_only ? 'admin' : 'dashboard.html');
+            return;
+        }
+        if (session) {
+            // Expired or revoked: forget it so the pages behind sign-in don't
+            // bounce back here.
+            localStorage.removeItem('token');
+            localStorage.removeItem('user');
+        }
+    }
+    document.documentElement.classList.remove('session-check');
 
     // ── Utility: show message box ───────────────────────────────────────────
     function showMessage(msg, isSuccess = false) {
