@@ -1533,6 +1533,77 @@ exports.getWarnings = async (req, res) => {
 
 // ─── Questions Analytics ──────────────────────────────────────────────────────
 
+// Mock_Exam_Sections.source_sections holds a JSON array; anything else is "no limit".
+function jsonArray(value) {
+    if (Array.isArray(value)) return value;
+    if (!value) return [];
+    try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+/**
+ * Every Question_Bank id the given mock exams can put on a paper, mapped to
+ * the test and section it is listed under ({ test_title, section_name }).
+ *
+ * A department mock draws each section from one department's bank (its own,
+ * or another's: EE's paper has EC and IN sections), optionally limited to some
+ * of that bank's sections, exactly as mockController.startAttempt draws. A
+ * company mock's questions are its fixed papers (Company_Mock_Papers).
+ *
+ * A question in several pools (an EC question is in both the EC and the EE
+ * mock) is listed once, under its own department's test where there is one.
+ */
+async function questionPoolsOf(pool, exams) {
+    const candidates = []; // { id, test_title, section_name, rank }
+    const ordered = [...exams].sort((a, b) => a.id - b.id);
+
+    for (const exam of ordered) {
+        if (exam.kind === 'company') {
+            const [rows] = await pool.query(
+                'SELECT DISTINCT question_id, section_name FROM Company_Mock_Papers WHERE exam_id = ?',
+                [exam.id]
+            );
+            rows.forEach(r => candidates.push({
+                id: r.question_id, test_title: exam.title, section_name: r.section_name, rank: 2
+            }));
+            continue;
+        }
+
+        const [sections] = await pool.query(
+            `SELECT section_name, source_department, source_sections
+               FROM Mock_Exam_Sections WHERE exam_id = ? ORDER BY sort_order, id`,
+            [exam.id]
+        );
+        for (const section of sections) {
+            const department = section.source_department || exam.department;
+            const sourceSections = jsonArray(section.source_sections);
+            let sql = 'SELECT id FROM Question_Bank WHERE department = ? AND is_active = 1';
+            const params = [department];
+            if (sourceSections.length) {
+                sql += ' AND section IN (?)';
+                params.push(sourceSections);
+            }
+            const [rows] = await pool.query(sql, params);
+            const rank = department === exam.department ? 0 : 1;
+            rows.forEach(r => candidates.push({
+                id: r.id, test_title: exam.title, section_name: section.section_name, rank
+            }));
+        }
+    }
+
+    // Stable sort: own-department entries first, then borrowed, then company.
+    candidates.sort((a, b) => a.rank - b.rank);
+    const pools = new Map();
+    for (const c of candidates) {
+        if (!pools.has(c.id)) pools.set(c.id, { test_title: c.test_title, section_name: c.section_name });
+    }
+    return pools;
+}
+
 exports.getQuestions = async (req, res) => {
     try {
         const pool = await getPool;
@@ -1626,11 +1697,24 @@ exports.getQuestions = async (req, res) => {
         }
 
         // ── Mock exam question-bank questions ───────────────────────────────
-        // Correctness for these is already computed and stored per-attempt at
-        // submission time (Attempt_Questions.is_correct), so this is a
-        // straight aggregation rather than re-grading like the legacy branch.
+        // Every question a mock exam can draw is listed, attempted or not, so
+        // a test's whole bank shows up here (the CSE mock's 508, not just the
+        // ones some attempt happened to draw). Correctness is already stored
+        // per attempt at submission time (Attempt_Questions.is_correct), so the
+        // stats are a straight aggregation rather than re-grading.
         if (wantMock) {
             const mockId = filterKind === 'mock' ? filterId : null;
+
+            // The exams whose pools are listed: the one picked in the filter,
+            // or every active exam the caller may see.
+            const scopeExamE = examScope(req, 'e.id');
+            const [exams] = await pool.query(
+                `SELECT e.id, e.kind, e.department, e.title FROM Mock_Exams e
+                  WHERE ${scopeExamE.sql} AND ${mockId ? 'e.id = ?' : 'e.is_active = 1'}`,
+                [...scopeExamE.params, ...(mockId ? [mockId] : [])]
+            );
+            const poolEntries = await questionPoolsOf(pool, exams);
+
             const scope = studentScope(req, 'a.student_id');
             const scopeExam = examScope(req, 'a.exam_id');
             const mockWhere = `WHERE ${scope.sql} AND ${scopeExam.sql}${mockId ? ' AND a.exam_id = ?' : ''}`;
@@ -1648,15 +1732,43 @@ exports.getQuestions = async (req, res) => {
                 ${mockWhere}
             `, mockParams);
 
+            // No question text exists for these — the question is a PNG. The
+            // source filename is the most useful label.
+            const labelOf = q => `${q.image_filename || ('Question ' + q.id)}${q.year ? ` (${q.year})` : ''}`;
+
             const mStats = {}; // { questionId: { meta, attempts, correct } }
+
+            // The pool first, with zero stats: a question no attempt has drawn
+            // yet still gets its row.
+            const poolIds = [...poolEntries.keys()];
+            for (let i = 0; i < poolIds.length; i += 5000) {
+                const [bankRows] = await pool.query(
+                    `SELECT id, question_type, marks, image_filename, year
+                       FROM Question_Bank WHERE id IN (?)`,
+                    [poolIds.slice(i, i + 5000)]
+                );
+                for (const q of bankRows) {
+                    const entry = poolEntries.get(q.id);
+                    mStats[q.id] = {
+                        question_type: q.question_type,
+                        marks: q.marks,
+                        label: labelOf(q),
+                        test_title: entry.test_title,
+                        section_name: entry.section_name,
+                        attempts: 0,
+                        correct: 0
+                    };
+                }
+            }
+
+            // Then the attempts. A question served earlier but no longer in a
+            // pool (since deactivated, say) keeps its row too.
             for (const row of rows) {
                 if (!mStats[row.question_id]) {
                     mStats[row.question_id] = {
                         question_type: row.question_type,
                         marks: row.marks,
-                        // No question text exists for these — the question is a
-                        // PNG. The source filename is the most useful label.
-                        label: `${row.image_filename || ('Question ' + row.question_id)}${row.year ? ` (${row.year})` : ''}`,
+                        label: labelOf({ id: row.question_id, image_filename: row.image_filename, year: row.year }),
                         test_title: row.test_title,
                         section_name: row.section_name,
                         attempts: 0,
@@ -1800,10 +1912,18 @@ exports.getQuestionDetail = async (req, res) => {
             WHERE aq.question_id = ? AND ${scope.sql} AND ${scopeExam.sql}
         `, [id, ...scope.params, ...scopeExam.params]);
 
-        // A HOD only sees bank questions that appeared in their own tests —
-        // the same set the list shows them.
+        // A HOD only sees bank questions their own tests can draw, or did draw
+        // — the same set the list shows them.
         if (req.access.role !== 'admin' && !rows.length) {
-            return res.status(404).json({ message: 'Question not found' });
+            const [ownExams] = req.access.examIds.length
+                ? await pool.query(
+                    'SELECT id, kind, department, title FROM Mock_Exams WHERE id IN (?)',
+                    [req.access.examIds])
+                : [[]];
+            const ownPool = await questionPoolsOf(pool, ownExams);
+            if (!ownPool.has(q.id)) {
+                return res.status(404).json({ message: 'Question not found' });
+            }
         }
 
         let attempts = 0, correct = 0, skipped = 0;
