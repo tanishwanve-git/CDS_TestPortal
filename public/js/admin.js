@@ -261,7 +261,7 @@ const sectionTitles = {
     tests:     ['Tests',     'Test-level statistics and details'],
     attempts:  ['Attempts',  'Per-student test attempt history'],
     warnings:  ['Warnings',  'Proctor violation monitoring'],
-    questions: ['Questions', 'Question-level accuracy and difficulty analysis'],
+    questions: ['Question Bank', 'Question-level accuracy and difficulty analysis'],
 };
 
 function navigateTo(sec) {
