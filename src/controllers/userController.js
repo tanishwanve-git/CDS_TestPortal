@@ -33,7 +33,7 @@ exports.getDashboardData = async (req, res) => {
             SELECT r.id, r.score, r.time_taken_seconds, r.created_at, t.title, t.total_questions
             FROM Test_Results r
             JOIN Tests t ON r.test_id = t.id
-            WHERE r.student_id = ?
+            WHERE r.student_id = ? AND t.is_hidden = 0
             ORDER BY r.created_at DESC
         `, [userId]);
 

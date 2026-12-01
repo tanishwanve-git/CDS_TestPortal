@@ -52,15 +52,27 @@ function examScope(req, column) {
         : NONE;
 }
 
-// Legacy fixed tests belong to no department, so they are an admin-only view.
-function legacyScope(req) {
-    return req.access.role === 'admin' ? ALL : NONE;
+// Legacy fixed tests the console may show: the ones not hidden (Tests.is_hidden
+// keeps a test's data but takes it off every screen).
+const VISIBLE_LEGACY_TESTS = 'SELECT vis_t.id FROM Tests vis_t WHERE vis_t.is_hidden = 0';
+
+// Filters any column holding a Tests.id. Legacy fixed tests belong to no
+// department, so they are an admin-only view, and hidden ones are left out.
+function legacyScope(req, column) {
+    if (req.access.role !== 'admin') return NONE;
+    return { sql: `${column} IN (${VISIBLE_LEGACY_TESTS})`, params: [] };
 }
 
 // Filters a Test_Violations alias to violations raised during the caller's
-// tests. A legacy violation has no attempt_id, so a HOD sees none of those.
+// tests. A legacy violation has no attempt_id, so a HOD sees none of those;
+// an admin sees every one except those of a hidden legacy test.
 function violationScope(req, alias = 'v') {
-    if (req.access.role === 'admin') return ALL;
+    if (req.access.role === 'admin') {
+        return {
+            sql: `(${alias}.test_id IS NULL OR ${alias}.test_id IN (${VISIBLE_LEGACY_TESTS}))`,
+            params: []
+        };
+    }
     const exams = examScope(req, 'vs_a.exam_id');
     return {
         sql: `${alias}.attempt_id IN (SELECT vs_a.id FROM Exam_Attempts vs_a WHERE ${exams.sql})`,
@@ -131,7 +143,8 @@ exports.getOverview = async (req, res) => {
         const scopeViolationTest = violationScope(req, 'v');
         const scopeResult = studentScope(req, 'r.student_id');
         const scopeAttempt = studentScope(req, 'a.student_id');
-        const scopeLegacy = legacyScope(req);
+        const scopeLegacy = legacyScope(req, 't.id');
+        const scopeLegacyResult = legacyScope(req, 'r.test_id');
         const scopeExam = examScope(req, 'e.id');
         const scopeAttemptExam = examScope(req, 'a.exam_id');
 
@@ -149,7 +162,7 @@ exports.getOverview = async (req, res) => {
         // randomised mock exams (Mock_Exams/Exam_Attempts). Every figure below
         // covers both so the console never under-reports activity.
         const [[{ total_tests }]] = await pool.query(
-            `SELECT (SELECT COUNT(*) FROM Tests WHERE ${scopeLegacy.sql})
+            `SELECT (SELECT COUNT(*) FROM Tests t WHERE ${scopeLegacy.sql})
                   + (SELECT COUNT(*) FROM Mock_Exams e WHERE e.is_active = 1 AND ${scopeExam.sql}) AS total_tests`,
             scopeExam.params
         );
@@ -160,7 +173,7 @@ exports.getOverview = async (req, res) => {
                    MAX(score) AS max_score,
                    MIN(score) AS min_score
             FROM (
-                SELECT r.score FROM Test_Results r WHERE ${scopeLegacy.sql} AND ${scopeResult.sql}
+                SELECT r.score FROM Test_Results r WHERE ${scopeLegacyResult.sql} AND ${scopeResult.sql}
                 UNION ALL
                 SELECT a.score FROM Exam_Attempts a
                  WHERE a.status = 'submitted' AND ${scopeAttempt.sql} AND ${scopeAttemptExam.sql}
@@ -1061,7 +1074,7 @@ exports.getStudentDetail = async (req, res) => {
         const studentId = roster.student_id || null;
         const scopeExam = examScope(req, 'e.id');
         const scopeAttemptExam = examScope(req, 'a.exam_id');
-        const scopeLegacy = legacyScope(req);
+        const scopeLegacy = legacyScope(req, 't.id');
         const scopeViolationTest = violationScope(req, 'v');
 
         // Every active mock exam offered to this student, whether or not they
@@ -1155,7 +1168,7 @@ exports.getTests = async (req, res) => {
         // only the caller's students.
         const scopeResult = studentScope(req, 'r.student_id');
         const scopeAttempt = studentScope(req, 'a.student_id');
-        const scopeLegacy = legacyScope(req);
+        const scopeLegacy = legacyScope(req, 't.id');
         const scopeExam = examScope(req, 'e.id');
 
         const [tests] = await pool.query(`
@@ -1224,7 +1237,7 @@ exports.getAttempts = async (req, res) => {
         const scopeResult = studentScope(req, 'r.student_id');
         const scopeAttempt = studentScope(req, 'a.student_id');
         const scopeExam = examScope(req, 'a.exam_id');
-        const legacyWhere = [legacyScope(req).sql, scopeResult.sql];
+        const legacyWhere = [legacyScope(req, 't.id').sql, scopeResult.sql];
         const legacyParams = [...scopeResult.params];
         const mockWhere = ["a.status = 'submitted'", scopeAttempt.sql, scopeExam.sql];
         const mockParams = [...scopeAttempt.params, ...scopeExam.params];
@@ -1314,7 +1327,7 @@ exports.getAttemptDetail = async (req, res) => {
             FROM Test_Results r
             JOIN Students s ON r.student_id = s.id
             JOIN Tests t ON r.test_id = t.id
-            WHERE r.id = ? AND ${legacyScope(req).sql} AND ${scope.sql}
+            WHERE r.id = ? AND ${legacyScope(req, 't.id').sql} AND ${scope.sql}
         `, [resultId, ...scope.params]);
 
         if (results.length === 0) return res.status(404).json({ message: 'Attempt not found' });
@@ -1546,7 +1559,7 @@ exports.getQuestions = async (req, res) => {
         // ── Legacy fixed-paper questions ────────────────────────────────────
         if (wantLegacy) {
             const legacyId = filterKind === 'legacy' ? filterId : (filterKind ? null : filter);
-            const legacyWhere = legacyId ? 'WHERE q.test_id = ?' : '';
+            const legacyWhere = `WHERE ${legacyScope(req, 't.id').sql}${legacyId ? ' AND q.test_id = ?' : ''}`;
             const legacyParams = legacyId ? [legacyId] : [];
 
             const [questions] = await pool.query(`
@@ -1717,7 +1730,7 @@ exports.getQuestionDetail = async (req, res) => {
                 FROM Questions q
                 JOIN Tests t ON q.test_id = t.id
                 LEFT JOIN Test_Sections s ON q.section_id = s.id
-                WHERE q.id = ?
+                WHERE q.id = ? AND ${legacyScope(req, 't.id').sql}
             `, [id]);
             if (!q) return res.status(404).json({ message: 'Question not found' });
 
@@ -2067,7 +2080,7 @@ exports.exportData = async (req, res) => {
                   FROM Test_Results r
                   JOIN Students s ON s.id = r.student_id
                   JOIN Tests t ON t.id = r.test_id
-                 WHERE ${legacyScope(req).sql} AND ${scopeResult.sql}
+                 WHERE ${legacyScope(req, 't.id').sql} AND ${scopeResult.sql}
                  ORDER BY created_at DESC
             `, [...params, ...scopeResult.params]);
 
@@ -2152,7 +2165,7 @@ exports.getTestsList = async (req, res) => {
         // legacy test id from a mock exam id (they're separate id spaces).
         const scopeExam = examScope(req, 'id');
         const [tests] = await pool.query(`
-            SELECT CONCAT('legacy:', id) AS id, title FROM Tests WHERE ${legacyScope(req).sql}
+            SELECT CONCAT('legacy:', t.id) AS id, t.title FROM Tests t WHERE ${legacyScope(req, 't.id').sql}
             UNION ALL
             SELECT CONCAT('mock:', id) AS id, title FROM Mock_Exams WHERE is_active = 1 AND ${scopeExam.sql}
             ORDER BY title

@@ -7,8 +7,9 @@ exports.getTestArenaData = async (req, res) => {
         const testId = req.params.testId;
         const pool = await getPool;
 
-        // Fetch test details
-        const [tests] = await pool.query('SELECT * FROM Tests WHERE id = ?', [testId]);
+        // Fetch test details. A hidden test is kept in the database but can no
+        // longer be opened.
+        const [tests] = await pool.query('SELECT * FROM Tests WHERE id = ? AND is_hidden = 0', [testId]);
         if (tests.length === 0) {
             return res.status(404).json({ message: 'Test not found' });
         }
@@ -77,6 +78,15 @@ exports.submitTest = async (req, res) => {
         // `answers` is expected to be a map of { questionId: "selected_option" }
 
         const pool = await getPool;
+
+        // A hidden test can no longer be sat, so it can't be submitted either.
+        const [[visibleTest]] = await pool.query(
+            'SELECT id FROM Tests WHERE id = ? AND is_hidden = 0',
+            [testId]
+        );
+        if (!visibleTest) {
+            return res.status(404).json({ message: 'Test not found' });
+        }
 
         // Ensure user hasn't already submitted this test
         const [existing] = await pool.query(
@@ -169,7 +179,7 @@ exports.getReview = async (req, res) => {
         const [results] = await pool.query(
             `SELECT r.*, t.title, t.total_questions FROM Test_Results r
              JOIN Tests t ON r.test_id = t.id
-             WHERE r.id = ? AND r.student_id = ?`,
+             WHERE r.id = ? AND r.student_id = ? AND t.is_hidden = 0`,
             [resultId, studentId]
         );
 

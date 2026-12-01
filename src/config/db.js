@@ -286,6 +286,13 @@ async function initTables(pool) {
         await pool.query(query);
     }
 
+    // A hidden legacy test keeps its questions and results but is shown
+    // nowhere: not in the console, not to students. Set with
+    //   UPDATE Tests SET is_hidden = 1 WHERE id = ?;
+    try {
+        await pool.query('ALTER TABLE Tests ADD COLUMN is_hidden TINYINT(1) NOT NULL DEFAULT 0;');
+    } catch (e) { /* column already exists */ }
+
     // Mock-exam attempts have no row in Tests, so the proctoring log has to accept
     // a NULL test_id and point at the attempt instead. Both statements are
     // no-ops once applied.
