@@ -357,6 +357,19 @@ async function initTables(pool) {
         FOREIGN KEY (exam_id) REFERENCES Mock_Exams(id) ON DELETE CASCADE,
         KEY idx_demo_admin (admin_email)
     )`);
+
+    // Proctoring heartbeat (see mockController.heartbeat): when the exam page
+    // last pinged while in fullscreen, last recorded a violation, and was
+    // last (re)loaded. Milliseconds, because which of a ping and a violation
+    // came first decides whether a violation is counted. Additive, NULL for
+    // existing attempts, no-ops once applied.
+    for (const table of ['Exam_Attempts', 'Demo_Attempts']) {
+        for (const column of ['last_heartbeat_at', 'last_violation_at', 'last_loaded_at']) {
+            try {
+                await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} DATETIME(3) NULL`);
+            } catch (e) { /* column already exists */ }
+        }
+    }
     await pool.query(`CREATE TABLE IF NOT EXISTS Demo_Attempt_Questions (
         id INT AUTO_INCREMENT PRIMARY KEY,
         attempt_id INT NOT NULL,

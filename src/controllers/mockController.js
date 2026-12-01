@@ -339,6 +339,11 @@ async function getAttemptIn(store, req, res) {
             return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
         }
 
+        // The page is being (re)loaded. Until the student clicks back into
+        // fullscreen the page cannot watch for tab switches, so the heartbeat
+        // below checks how long that took.
+        await pool.query(`UPDATE ${store.attempts} SET last_loaded_at = NOW(3) WHERE id = ?`, [attemptId]);
+
         const [rows] = await pool.query(
             `SELECT aq.position, aq.section_name, aq.section_order, aq.submitted_answer,
                     qb.id AS question_id, qb.image_url, qb.question_type, qb.marks, qb.negative_marks
@@ -570,7 +575,7 @@ async function logViolationIn(store, req, res) {
         const attemptId = parseInt(req.params.attemptId, 10);
 
         const [result] = await pool.query(
-            `UPDATE ${store.attempts} SET violation_count = violation_count + 1
+            `UPDATE ${store.attempts} SET violation_count = violation_count + 1, last_violation_at = NOW(3)
              WHERE id = ? AND ${store.ownerColumn} = ? AND status = 'in_progress'`,
             [attemptId, store.owner(req)]
         );
@@ -584,6 +589,107 @@ async function logViolationIn(store, req, res) {
         res.json({ violation_count: row.violation_count });
     } catch (error) {
         console.error('Log Violation Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/tests/mock/attempt/:attemptId/heartbeat — "still in the exam"
+//
+// The exam page pings this every 5 seconds while, and only while, it is in
+// fullscreen and visible. Leaving the exam normally is caught live by the
+// page (logViolation). The gap this closes is a reload: after a refresh the
+// page cannot watch for tab switches until the student clicks back into
+// fullscreen, so a student could refresh and browse elsewhere unseen.
+//
+// So when a ping arrives after more than HEARTBEAT_GAP_SECONDS of silence,
+// that silence counts as a violation, under the same rule as any other (the
+// first is a warning, the second submits the test), but only if:
+//   - the page was reloaded (or opened again) during the silence, so a
+//     network drop while the student stays in fullscreen is never punished;
+//   - no violation was already recorded during it, so a normal exit that the
+//     page caught live is never counted twice.
+// ---------------------------------------------------------------------------
+const HEARTBEAT_GAP_SECONDS = 20;
+
+exports.heartbeat = (req, res) => heartbeatIn(STORES.student, req, res);
+
+async function heartbeatIn(store, req, res) {
+    const pool = await getPool;
+    const attemptId = parseInt(req.params.attemptId, 10);
+    let conn;
+    let row;
+    let away = false;
+
+    try {
+        conn = await pool.getConnection();
+        await conn.beginTransaction();
+        // Locked, so a ping and a live violation can't both count one exit.
+        // "Already counted" means a violation strictly after the last ping: a
+        // ping that itself counts a silence stamps both times alike, and that
+        // must not hide the next silence.
+        [[row]] = await conn.query(
+            `SELECT id, status, violation_count,
+                    TIMESTAMPDIFF(SECOND, last_heartbeat_at, NOW(3)) AS silent_seconds,
+                    (last_heartbeat_at IS NOT NULL AND last_loaded_at >= last_heartbeat_at) AS reloaded,
+                    (last_heartbeat_at IS NOT NULL AND last_violation_at > last_heartbeat_at) AS already_counted
+               FROM ${store.attempts}
+              WHERE id = ? AND ${store.ownerColumn} = ?
+              FOR UPDATE`,
+            [attemptId, store.owner(req)]
+        );
+        if (!row) {
+            await conn.rollback();
+            return res.status(404).json({ message: 'Attempt not found' });
+        }
+        if (row.status !== 'in_progress') {
+            await conn.rollback();
+            return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
+        }
+
+        away = Number(row.silent_seconds) > HEARTBEAT_GAP_SECONDS
+            && Boolean(Number(row.reloaded)) && !Number(row.already_counted);
+
+        await conn.query(
+            `UPDATE ${store.attempts}
+                SET last_heartbeat_at = NOW(3),
+                    violation_count = violation_count + ?,
+                    last_violation_at = IF(?, NOW(3), last_violation_at)
+              WHERE id = ?`,
+            [away ? 1 : 0, away ? 1 : 0, attemptId]
+        );
+        await conn.commit();
+    } catch (error) {
+        if (conn) { try { await conn.rollback(); } catch { /* connection gone */ } }
+        console.error('Heartbeat Error:', error);
+        return res.status(500).json({ message: 'Internal Server Error' });
+    } finally {
+        if (conn) conn.release();
+    }
+
+    const violationCount = (row.violation_count || 0) + (away ? 1 : 0);
+    try {
+        // A second violation ends the attempt, exactly as a live one does.
+        if (away && violationCount >= 2) {
+            const [[attempt]] = await pool.query(
+                `SELECT a.*, UNIX_TIMESTAMP(a.started_at) * 1000 AS started_at_ms, e.duration_minutes
+                   FROM ${store.attempts} a JOIN Mock_Exams e ON e.id = a.exam_id
+                  WHERE a.id = ? AND a.status = 'in_progress'`,
+                [attemptId]
+            );
+            if (attempt) {
+                await gradeAndFinalize(pool, attempt, {
+                    clientAnswers: {},
+                    allowClientAnswers: false,
+                    violationCount,
+                    autoSubmitted: true
+                }, store);
+            }
+            return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
+        }
+        res.json({ violation_count: violationCount, away_violation: away });
+    } catch (error) {
+        console.error('Heartbeat Finalize Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
 }
@@ -664,6 +770,7 @@ exports.demo = {
     getAttempt: (req, res) => getAttemptIn(STORES.demo, req, res),
     saveAnswer: (req, res) => saveAnswerIn(STORES.demo, req, res),
     logViolation: (req, res) => logViolationIn(STORES.demo, req, res),
+    heartbeat: (req, res) => heartbeatIn(STORES.demo, req, res),
     submitAttempt: (req, res) => submitAttemptIn(STORES.demo, req, res)
 };
 

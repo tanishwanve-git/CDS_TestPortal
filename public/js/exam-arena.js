@@ -239,6 +239,12 @@ async function sendHeartbeat() {
             if (typeof data.violation_count === 'number' && data.violation_count > violationCount) {
                 violationCount = data.violation_count;
             }
+            // The server counted time away from the exam after a reload as a
+            // violation. Say so: the next one submits the test.
+            if (data.away_violation) {
+                showToast('You were away from the exam after reloading the page. This counts as a warning: ' +
+                    'one more and your test is submitted automatically.');
+            }
         }
     } catch { /* offline for a moment — the next tick tries again */ }
 }

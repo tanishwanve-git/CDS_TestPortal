@@ -899,6 +899,93 @@ test('a company-mock demo uses that department\'s paper, skips the minimum time,
     assert.equal(Number(left), 0, 'deleting the test removes its demo attempts');
 });
 
+// ── proctoring heartbeat ────────────────────────────────────────────────────
+
+// Pretend the last ping (and any violation before it) was 60 s earlier. Shifted relative to the stored value, so
+// the test's and the server's session time zones don't matter. `reloadedAfter`
+// also puts a page load inside that silence.
+async function silence(table, id, { reloadedAfter = false } = {}) {
+    await db.query(
+        `UPDATE ${table} SET last_heartbeat_at = last_heartbeat_at - INTERVAL 60 SECOND,
+                last_violation_at = last_violation_at - INTERVAL 60 SECOND,
+                last_loaded_at = ${reloadedAfter ? 'last_heartbeat_at + INTERVAL 30 SECOND' : 'last_loaded_at - INTERVAL 120 SECOND'}
+          WHERE id = ?`, [id]);
+}
+const ping = (id, token) => api('POST', `/api/tests/mock/attempt/${id}/heartbeat`, token);
+
+test('heartbeat: a silence without a reload, or one already caught live, is not counted', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', `/api/tests/mock/${meExam.id}/start`, students.me3.token, {});
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    const id = start.body.attemptId;
+    await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+
+    let hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 200, JSON.stringify(hb.body));
+    assert.deepEqual(hb.body, { violation_count: 0, away_violation: false }, 'the first ping never counts');
+
+    // Someone else's attempt is not theirs to ping.
+    assert.equal((await ping(id, students.me1.token)).status, 404);
+
+    // A network drop: long silence, but the page never reloaded.
+    await silence('Exam_Attempts', id);
+    hb = await ping(id, students.me3.token);
+    assert.deepEqual(hb.body, { violation_count: 0, away_violation: false });
+
+    // A normal exit caught live, then a slow return across a reload: one violation, not two.
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    const live = await api('POST', `/api/tests/mock/attempt/${id}/violation`, students.me3.token);
+    assert.equal(live.body.violation_count, 1);
+    hb = await ping(id, students.me3.token);
+    assert.deepEqual(hb.body, { violation_count: 1, away_violation: false });
+
+    // Then a reload followed by time away: the second violation submits the test.
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 409, JSON.stringify(hb.body));
+    const [[row]] = await db.query('SELECT status, violation_count, auto_submitted FROM Exam_Attempts WHERE id = ?', [id]);
+    assert.deepEqual({ ...row }, { status: 'submitted', violation_count: 2, auto_submitted: 1 });
+    const [[log]] = await db.query('SELECT violation_count, auto_submitted FROM Test_Violations WHERE attempt_id = ?', [id]);
+    assert.deepEqual({ ...log }, { violation_count: 2, auto_submitted: 1 }, 'shows on the Warnings page');
+    assert.equal((await ping(id, students.me3.token)).status, 409, 'a submitted attempt stays closed');
+});
+
+test('heartbeat: time away after a reload is a warning first', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', `/api/tests/mock/${meExam.id}/start`, students.me3.token, {});
+    const id = start.body.attemptId;
+    await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+    await ping(id, students.me3.token);
+
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    const hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 200, JSON.stringify(hb.body));
+    assert.deepEqual(hb.body, { violation_count: 1, away_violation: true });
+    // Counted once: the next ping is normal.
+    assert.deepEqual((await ping(id, students.me3.token)).body, { violation_count: 1, away_violation: false });
+    const paper = await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+    assert.equal(paper.body.attempt.violation_count, 1, 'the page restores the warning after a refresh');
+
+    await api('POST', `/api/tests/mock/attempt/${id}/abandon`, students.me3.token);
+});
+
+test('heartbeat: works for a demo too, kept out of the Warnings page', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: meExam.id });
+    const id = start.body.attemptId;
+    const demoPing = () => api('POST', `/api/admin/demo/attempt/${id}/heartbeat`, adminToken);
+    await api('GET', `/api/admin/demo/attempt/${id}`, adminToken);
+    assert.deepEqual((await demoPing()).body, { violation_count: 0, away_violation: false });
+    assert.equal((await api('POST', `/api/admin/demo/attempt/${id}/heartbeat`, hodToken)).status, 403);
+
+    const [[{ n: before }]] = await db.query('SELECT COUNT(*) AS n FROM Test_Violations');
+    for (let i = 0; i < 2; i++) await silence('Demo_Attempts', id, { reloadedAfter: true }), await demoPing().then(r => i === 1 && assert.equal(r.status, 409));
+    const [[demo]] = await db.query('SELECT status, violation_count FROM Demo_Attempts WHERE id = ?', [id]);
+    assert.deepEqual({ ...demo }, { status: 'submitted', violation_count: 2 });
+    const [[{ n: after }]] = await db.query('SELECT COUNT(*) AS n FROM Test_Violations');
+    assert.equal(after, before);
+});
+
 test('the real question-bank importer never retires company mocks', async () => {
     // Runs database/import_question_bank.js for real against the test DB. It
     // retires every department exam missing from the blueprint; company mocks

@@ -636,6 +636,14 @@ Switching tabs or leaving fullscreen triggers a warning on the first offence and
 **auto-submits on the second**. These are logged in `Test_Violations` and shown on
 the admin Warnings page.
 
+A reload is covered too. After a refresh the exam page can't watch for tab
+switches until the student clicks back into fullscreen, so while in fullscreen
+the page pings the server every 5 seconds. If, after a reload (or opening the
+exam again), more than 20 seconds pass before the next ping, that time away
+counts as a violation under the same rule. A network drop while the student
+stays in fullscreen is not counted, and an exit the page already caught is
+never counted twice.
+
 ---
 
 ## 15. Changing how the exams are built

@@ -62,6 +62,7 @@ router.post('/demo/start', consoleProtect, adminOnly, demoController.start);
 router.get('/demo/attempt/:attemptId', consoleProtect, adminOnly, mockController.demo.getAttempt);
 router.post('/demo/attempt/:attemptId/answer', consoleProtect, adminOnly, mockController.demo.saveAnswer);
 router.post('/demo/attempt/:attemptId/violation', consoleProtect, adminOnly, mockController.demo.logViolation);
+router.post('/demo/attempt/:attemptId/heartbeat', consoleProtect, adminOnly, mockController.demo.heartbeat);
 router.post('/demo/attempt/:attemptId/submit', consoleProtect, adminOnly, mockController.demo.submitAttempt);
 
 // Tests
