@@ -1328,7 +1328,7 @@ exports.getAttemptDetail = async (req, res) => {
 
         // Fetch all questions for this test with correct answers (admin can see them)
         const [questions] = await pool.query(`
-            SELECT q.id, q.question_text, q.options, q.correct_answer, q.question_type,
+            SELECT q.id, q.question_text, q.image_url, q.options, q.correct_answer, q.question_type,
                    q.marks, q.negative_marks, s.section_name
             FROM Questions q
             LEFT JOIN Test_Sections s ON q.section_id = s.id
@@ -1341,8 +1341,15 @@ exports.getAttemptDetail = async (req, res) => {
             const isCorrect = (q.question_type === 'NAT')
                 ? String(studentAns || '').trim() === String(q.correct_answer).trim()
                 : studentAns === q.correct_answer;
+            // Same rule as the legacy grader (testController.submitTest): full
+            // marks if right, the question's negative marks off if wrong.
+            let marksAwarded = 0;
+            if (studentAns) {
+                marksAwarded = isCorrect ? parseFloat(q.marks ?? 4) : -parseFloat(q.negative_marks ?? 1);
+            }
             return {
                 ...q,
+                marks_awarded: marksAwarded,
                 student_answer: studentAns || null,
                 is_correct: studentAns ? isCorrect : null,
                 is_skipped: !studentAns
@@ -1381,6 +1388,7 @@ async function getMockAttemptDetail(pool, req, attemptId, res) {
     const [rows] = await pool.query(`
         SELECT aq.position, aq.section_name, aq.submitted_answer, aq.is_correct, aq.marks_awarded,
                qb.id, qb.image_url, qb.image_filename, qb.question_type, qb.correct_answer,
+               qb.answer_min, qb.answer_max,
                qb.marks, qb.negative_marks, qb.year, qb.section AS source_section
         FROM Attempt_Questions aq
         JOIN Question_Bank qb ON qb.id = aq.question_id
@@ -1396,9 +1404,14 @@ async function getMockAttemptDetail(pool, req, attemptId, res) {
         image_url: q.image_url,
         options: null,
         correct_answer: q.correct_answer,
+        // NAT keys can accept a range of values.
+        answer_min: q.answer_min === null ? null : parseFloat(q.answer_min),
+        answer_max: q.answer_max === null ? null : parseFloat(q.answer_max),
         question_type: q.question_type,
         marks: parseFloat(q.marks),
         negative_marks: parseFloat(q.negative_marks),
+        // What this student got for the question, as graded at submit.
+        marks_awarded: q.marks_awarded === null ? 0 : parseFloat(q.marks_awarded),
         section_name: q.section_name,
         student_answer: q.submitted_answer,
         is_correct: q.submitted_answer === null ? null : Boolean(q.is_correct),
