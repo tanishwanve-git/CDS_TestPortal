@@ -1193,9 +1193,12 @@ exports.getTests = async (req, res) => {
                    ON a.exam_id = e.id AND a.status = 'submitted' AND ${scopeAttempt.sql}
             WHERE e.is_active = 1 AND e.kind = 'department' AND ${scopeExam.sql}
             GROUP BY e.id
-
-            ORDER BY created_at DESC
         `, [...scopeResult.params, ...scopeAttempt.params, ...scopeExam.params]);
+
+        // Alphanumeric by title: case-insensitive, with numbers in numeric
+        // order ("Mock 2" before "Mock 10"), which SQL's ORDER BY can't do.
+        const byTitle = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+        tests.sort((a, b) => byTitle.compare(String(a.title || ''), String(b.title || '')) || a.id - b.id);
 
         res.json({ tests });
     } catch (error) {
