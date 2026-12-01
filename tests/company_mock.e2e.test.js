@@ -777,6 +777,215 @@ test('department mocks still start, resume and abandon as before', async () => {
     assert.equal(wrongDept.status, 403);
 });
 
+// ── demo mode (admin "Try a test") ──────────────────────────────────────────
+
+// Everything a demo must never touch: student attempts, proctoring log, and
+// the console's own figures.
+async function studentFootprint() {
+    const counts = {};
+    for (const table of ['Exam_Attempts', 'Attempt_Questions', 'Test_Violations', 'Company_Mock_Papers']) {
+        const [[{ n }]] = await db.query(`SELECT COUNT(*) AS n FROM ${table}`);
+        counts[table] = Number(n);
+    }
+    const attempts = await api('GET', '/api/admin/attempts?limit=100', adminToken);
+    counts.consoleAttempts = attempts.body.total;
+    const overview = await api('GET', '/api/admin/overview', adminToken);
+    counts.overview = JSON.stringify(overview.body);
+    return counts;
+}
+
+test('only admins can try a test', async () => {
+    assert.equal((await api('GET', '/api/admin/demo/exams', hodToken)).status, 403);
+    assert.equal((await api('GET', '/api/admin/demo/exams', students.me1.token)).status, 403);
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    assert.equal((await api('POST', '/api/admin/demo/start', hodToken, { exam_id: meExam.id })).status, 403);
+
+    const list = await api('GET', '/api/admin/demo/exams', adminToken);
+    assert.equal(list.status, 200);
+    const me = list.body.exams.find(e => e.id === meExam.id);
+    assert.equal(me.kind, 'department');
+    assert.deepEqual(me.papers, []);
+    const main = list.body.exams.find(e => e.id === mainId);
+    assert.equal(main.kind, 'company');
+    assert.deepEqual([...main.papers].sort(), ['CSE', 'EE', 'ME'], 'own-department test: pick a paper');
+});
+
+test('a department-mock demo runs the whole exam but leaves no trace in student data', async () => {
+    const before = await studentFootprint();
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+
+    const start = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: meExam.id });
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    assert.ok(start.body.session_token);
+    const id = start.body.attemptId;
+
+    const paper = await api('GET', `/api/admin/demo/attempt/${id}`, adminToken);
+    assert.equal(paper.status, 200, JSON.stringify(paper.body));
+    assert.equal(paper.body.attempt.is_demo, true);
+    assert.equal(paper.body.attempt.total_questions, 50);
+    assert.ok(paper.body.attempt.seconds_remaining > 5390);
+    assert.deepEqual(paper.body.sections.map(s => [s.section_name, s.questions.length]),
+        [['General Aptitude', 5], ['Mechanical Engineering', 45]]);
+
+    // Nobody else can open it.
+    assert.equal((await api('GET', `/api/admin/demo/attempt/${id}`, hodToken)).status, 403);
+    assert.equal((await api('GET', `/api/admin/demo/attempt/${id}`, students.me1.token)).status, 403);
+
+    const first = paper.body.sections[0].questions[0];
+    const [[key]] = await db.query('SELECT correct_answer FROM Question_Bank WHERE id = ?', [first.id]);
+    const save = await api('POST', `/api/admin/demo/attempt/${id}/answer`, adminToken, { questionId: first.id, answer: key.correct_answer });
+    assert.equal(save.status, 200);
+    const violation = await api('POST', `/api/admin/demo/attempt/${id}/violation`, adminToken);
+    assert.equal(violation.body.violation_count, 1);
+
+    const submit = await api('POST', `/api/admin/demo/attempt/${id}/submit`, adminToken, { answers: {} });
+    assert.equal(submit.status, 200, JSON.stringify(submit.body));
+    assert.equal(submit.body.score, 4, 'the one autosaved answer was graded');
+    assert.equal(submit.body.totalAnswered, 1);
+    assert.equal((await api('GET', `/api/admin/demo/attempt/${id}`, adminToken)).status, 409);
+
+    const [[demo]] = await db.query('SELECT * FROM Demo_Attempts WHERE id = ?', [id]);
+    assert.equal(demo.status, 'submitted');
+    assert.equal(demo.violation_count, 1);
+    assert.equal(demo.admin_email, ADMIN_EMAIL);
+
+    assert.deepEqual(await studentFootprint(), before, 'no student table, list or figure changed');
+});
+
+test('a company-mock demo uses that department\'s paper, skips the minimum time, and never locks the test', async () => {
+    const created = await createCompany({
+        title: 'Demo check', roll_numbers: '23110001', total_questions: 10,
+        duration_minutes: 60, min_submit_minutes: 30
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const examId = created.body.id;
+    const before = await studentFootprint();
+
+    const noPaper = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: examId });
+    assert.equal(noPaper.status, 400, 'an own-department test needs a paper picked');
+
+    // ME has a saved paper (a Mechanical student is on the list): the demo
+    // sits exactly those questions.
+    const start = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: examId, paper_key: 'ME' });
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    const paper = await api('GET', `/api/admin/demo/attempt/${start.body.attemptId}`, adminToken);
+    const ids = paper.body.sections.flatMap(s => s.questions.map(q => q.id)).sort();
+    const [saved] = await db.query(
+        `SELECT question_id FROM Company_Mock_Papers WHERE exam_id = ? AND paper_key = 'ME' ORDER BY question_id`, [examId]);
+    assert.deepEqual(ids, saved.map(r => r.question_id).sort());
+    assert.equal(paper.body.attempt.min_submit_seconds_remaining, 0, 'no minimum time in a demo');
+    const submit = await api('POST', `/api/admin/demo/attempt/${start.body.attemptId}/submit`, adminToken, { answers: {} });
+    assert.equal(submit.status, 200, JSON.stringify(submit.body));
+
+    // CSE has no saved paper: the demo draws one but does not save it.
+    const cse = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: examId, paper_key: 'CSE' });
+    assert.equal(cse.status, 200, JSON.stringify(cse.body));
+    const [[{ n: cseSaved }]] = await db.query(
+        `SELECT COUNT(*) AS n FROM Company_Mock_Papers WHERE exam_id = ? AND paper_key = 'CSE'`, [examId]);
+    assert.equal(Number(cseSaved), 0);
+    const [[{ n: demos }]] = await db.query('SELECT COUNT(*) AS n FROM Demo_Attempts WHERE admin_email = ?', [ADMIN_EMAIL]);
+    assert.equal(Number(demos), 1, 'a new demo replaces the earlier ones');
+
+    assert.deepEqual(await studentFootprint(), before);
+
+    // Demo attempts do not count as attempts: paper settings stay editable and
+    // the test can still be deleted.
+    const edit = await api('PUT', `/api/admin/company-mocks/${examId}`, adminToken, { total_questions: 12 });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.equal(edit.body.papers_redrawn, true);
+    const del = await api('DELETE', `/api/admin/company-mocks/${examId}`, adminToken);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    const [[{ n: left }]] = await db.query('SELECT COUNT(*) AS n FROM Demo_Attempts WHERE exam_id = ?', [examId]);
+    assert.equal(Number(left), 0, 'deleting the test removes its demo attempts');
+});
+
+// ── proctoring heartbeat ────────────────────────────────────────────────────
+
+// Pretend the last ping (and any violation before it) was 60 s earlier. Shifted relative to the stored value, so
+// the test's and the server's session time zones don't matter. `reloadedAfter`
+// also puts a page load inside that silence.
+async function silence(table, id, { reloadedAfter = false } = {}) {
+    await db.query(
+        `UPDATE ${table} SET last_heartbeat_at = last_heartbeat_at - INTERVAL 60 SECOND,
+                last_violation_at = last_violation_at - INTERVAL 60 SECOND,
+                last_loaded_at = ${reloadedAfter ? 'last_heartbeat_at + INTERVAL 30 SECOND' : 'last_loaded_at - INTERVAL 120 SECOND'}
+          WHERE id = ?`, [id]);
+}
+const ping = (id, token) => api('POST', `/api/tests/mock/attempt/${id}/heartbeat`, token);
+
+test('heartbeat: a silence without a reload, or one already caught live, is not counted', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', `/api/tests/mock/${meExam.id}/start`, students.me3.token, {});
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    const id = start.body.attemptId;
+    await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+
+    let hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 200, JSON.stringify(hb.body));
+    assert.deepEqual(hb.body, { violation_count: 0, away_violation: false }, 'the first ping never counts');
+
+    // Someone else's attempt is not theirs to ping.
+    assert.equal((await ping(id, students.me1.token)).status, 404);
+
+    // A network drop: long silence, but the page never reloaded.
+    await silence('Exam_Attempts', id);
+    hb = await ping(id, students.me3.token);
+    assert.deepEqual(hb.body, { violation_count: 0, away_violation: false });
+
+    // A normal exit caught live, then a slow return across a reload: one violation, not two.
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    const live = await api('POST', `/api/tests/mock/attempt/${id}/violation`, students.me3.token);
+    assert.equal(live.body.violation_count, 1);
+    hb = await ping(id, students.me3.token);
+    assert.deepEqual(hb.body, { violation_count: 1, away_violation: false });
+
+    // Then a reload followed by time away: the second violation submits the test.
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 409, JSON.stringify(hb.body));
+    const [[row]] = await db.query('SELECT status, violation_count, auto_submitted FROM Exam_Attempts WHERE id = ?', [id]);
+    assert.deepEqual({ ...row }, { status: 'submitted', violation_count: 2, auto_submitted: 1 });
+    const [[log]] = await db.query('SELECT violation_count, auto_submitted FROM Test_Violations WHERE attempt_id = ?', [id]);
+    assert.deepEqual({ ...log }, { violation_count: 2, auto_submitted: 1 }, 'shows on the Warnings page');
+    assert.equal((await ping(id, students.me3.token)).status, 409, 'a submitted attempt stays closed');
+});
+
+test('heartbeat: time away after a reload is a warning first', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', `/api/tests/mock/${meExam.id}/start`, students.me3.token, {});
+    const id = start.body.attemptId;
+    await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+    await ping(id, students.me3.token);
+
+    await silence('Exam_Attempts', id, { reloadedAfter: true });
+    const hb = await ping(id, students.me3.token);
+    assert.equal(hb.status, 200, JSON.stringify(hb.body));
+    assert.deepEqual(hb.body, { violation_count: 1, away_violation: true });
+    // Counted once: the next ping is normal.
+    assert.deepEqual((await ping(id, students.me3.token)).body, { violation_count: 1, away_violation: false });
+    const paper = await api('GET', `/api/tests/mock/attempt/${id}`, students.me3.token);
+    assert.equal(paper.body.attempt.violation_count, 1, 'the page restores the warning after a refresh');
+
+    await api('POST', `/api/tests/mock/attempt/${id}/abandon`, students.me3.token);
+});
+
+test('heartbeat: works for a demo too, kept out of the Warnings page', async () => {
+    const [[meExam]] = await db.query(`SELECT id FROM Mock_Exams WHERE code = 'ME'`);
+    const start = await api('POST', '/api/admin/demo/start', adminToken, { exam_id: meExam.id });
+    const id = start.body.attemptId;
+    const demoPing = () => api('POST', `/api/admin/demo/attempt/${id}/heartbeat`, adminToken);
+    await api('GET', `/api/admin/demo/attempt/${id}`, adminToken);
+    assert.deepEqual((await demoPing()).body, { violation_count: 0, away_violation: false });
+    assert.equal((await api('POST', `/api/admin/demo/attempt/${id}/heartbeat`, hodToken)).status, 403);
+
+    const [[{ n: before }]] = await db.query('SELECT COUNT(*) AS n FROM Test_Violations');
+    for (let i = 0; i < 2; i++) await silence('Demo_Attempts', id, { reloadedAfter: true }), await demoPing().then(r => i === 1 && assert.equal(r.status, 409));
+    const [[demo]] = await db.query('SELECT status, violation_count FROM Demo_Attempts WHERE id = ?', [id]);
+    assert.deepEqual({ ...demo }, { status: 'submitted', violation_count: 2 });
+    const [[{ n: after }]] = await db.query('SELECT COUNT(*) AS n FROM Test_Violations');
+    assert.equal(after, before);
+});
+
 test('the real question-bank importer never retires company mocks', async () => {
     // Runs database/import_question_bank.js for real against the test DB. It
     // retires every department exam missing from the blueprint; company mocks

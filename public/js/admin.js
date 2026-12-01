@@ -256,6 +256,7 @@ const sectionTitles = {
     company:   ['Company mocks', 'Roll-number-only mock tests with a fixed window'],
     departments: ['Departments & HODs', 'Who heads each department, and what their console covers'],
     admins:    ['Admins', 'Who has full access to this console'],
+    demo:      ['Try a test', 'Sit any mock test as a student would'],
     coverage:  ['Mock coverage', 'Who has sat each mock exam, and who has not'],
     tests:     ['Tests',     'Test-level statistics and details'],
     attempts:  ['Attempts',  'Per-student test attempt history'],
@@ -296,6 +297,7 @@ function refreshCurrentSection() {
         case 'company':   loadCompanyMocks(); break;
         case 'departments': loadDepartments(); break;
         case 'admins':    loadAdmins(); break;
+        case 'demo':      loadDemoExams(); break;
         case 'coverage':  loadCoverage(); break;
         case 'tests':     loadTests(); break;
         case 'attempts':  loadAttempts(pages.attempts); break;
@@ -1037,6 +1039,78 @@ async function loadAdmins() {
     }
 }
 
+// ── Try a test (admin only) ──────────────────────────────────────────────────
+
+const PAGE_BASE = subpathMatch ? subpathMatch[1] : '';
+
+async function loadDemoExams() {
+    const tbody = document.getElementById('demoTableBody');
+    tbody.innerHTML = `<tr><td colspan="5" class="loading-spinner"><div class="spinner"></div>Loading…</td></tr>`;
+    try {
+        const { exams } = await apiFetch('/demo/exams');
+        if (!exams.length) {
+            tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No tests yet</h3></div></td></tr>`;
+            return;
+        }
+        tbody.innerHTML = exams.map(e => {
+            // A company mock that gives each student their own department's
+            // paper needs one picked; any other test has just one paper.
+            let paper = '—';
+            if (e.papers.length > 1) {
+                paper = `<select class="filter-select" id="demoPaper-${e.id}" aria-label="Paper for ${escHtml(e.title)}">
+                    ${e.papers.map(k => `<option value="${escHtml(k)}">${escHtml(k)}</option>`).join('')}
+                </select>`;
+            } else if (e.papers.length === 1) {
+                paper = escHtml(e.papers[0]);
+            }
+            return `
+            <tr>
+                <td>
+                    <div class="name-cell">${escHtml(e.title)}</div>
+                    <div class="sub-text">${e.kind === 'company' ? 'Company mock' : 'Department mock'}${e.is_active ? '' : ' · Inactive'}</div>
+                </td>
+                <td>${e.total_questions}</td>
+                <td>${e.duration_minutes} min</td>
+                <td>${paper}</td>
+                <td>
+                    <button type="button" class="btn btn-primary btn-sm"
+                        onclick="tryTest(${e.id}, this)">Try</button>
+                </td>
+            </tr>`;
+        }).join('');
+    } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="5" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
+    }
+}
+
+async function tryTest(examId, btn) {
+    const paperKey = document.getElementById(`demoPaper-${examId}`)?.value;
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    try {
+        const data = await apiFetch('/demo/start', {
+            method: 'POST',
+            body: JSON.stringify({ exam_id: examId, paper_key: paperKey })
+        });
+        if (data.session_token) {
+            token = data.session_token;
+            localStorage.setItem('token', token);
+        }
+        // Fullscreen must follow the click, as on the student dashboard. If the
+        // browser refuses, the exam page asks for it instead.
+        try {
+            const el = document.documentElement;
+            if (el.requestFullscreen) await el.requestFullscreen();
+            else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+        } catch { /* the exam page prompts */ }
+        window.location.href = `${PAGE_BASE}/exam-arena.html?demo=${encodeURIComponent(data.attemptId)}`;
+    } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Try';
+    }
+}
+
 // ── Coverage by exam ──────────────────────────────────────────────────────────
 
 async function loadCoverage() {
@@ -1288,6 +1362,8 @@ async function openAttemptDetail(resultId, kind = 'legacy') {
     try {
         const data = await apiFetch(`/attempts/${resultId}?kind=${encodeURIComponent(kind)}`);
         const r = data.result;
+        attemptQuestions = data.questions;
+        attemptKind = kind;
 
         const correctCount = data.questions.filter(q => q.is_correct === true).length;
         const wrongCount   = data.questions.filter(q => q.is_correct === false).length;
@@ -1328,11 +1404,11 @@ async function openAttemptDetail(resultId, kind = 'legacy') {
                                 ${!q.is_skipped && !q.is_correct ? ` · correct: <strong>${escHtml(q.correct_answer)}</strong>` : ''}
                             </div>
                             <button type="button" class="q-detail-link"
-                                onclick="openQuestionDetail('${kind === 'mock' ? 'mock' : 'legacy'}-${Number(q.id)}')">View question detail</button>
+                                onclick="openAttemptQuestion(${i})">View question</button>
                         </div>
                         <div class="q-answer-meta">
                             <span>${escHtml(q.section_name || '—')}</span>
-                            <span>+${q.marks}</span>
+                            <span>${fmtMarks(q.marks_awarded)}</span>
                         </div>
                     </div>`;
             }).join('')}
@@ -1460,6 +1536,104 @@ function isImageValue(v) {
 
 const QUESTION_TYPE_LABELS = { MCQ: 'Multiple choice', MSQ: 'Multiple select', NAT: 'Numerical answer' };
 
+// ── One question of one attempt ───────────────────────────────────────────────
+// Opened from an attempt's responses: the question, its options, the correct
+// one, what this student picked and the marks they got. (The Questions page
+// opens openQuestionDetail instead, which shows how everyone did.)
+
+let attemptQuestions = [];
+let attemptKind = 'legacy';
+
+function fmtMarks(n) {
+    const v = Number(n) || 0;
+    if (v > 0) return `+${v}`;
+    if (v < 0) return `−${Math.abs(v)}`;
+    return '0';
+}
+
+function openAttemptQuestion(index) {
+    const q = attemptQuestions[index];
+    if (!q) return;
+    const panel = document.getElementById('questionDetail');
+    const content = document.getElementById('questionDetailContent');
+    panel.dataset.loading = '';
+    document.getElementById('questionDetailTitle').textContent =
+        `Q${index + 1}${q.section_name ? ` · ${q.section_name}` : ''}`;
+
+    const isNat = q.question_type === 'NAT';
+    const given = q.student_answer === null || q.student_answer === undefined || q.student_answer === ''
+        ? null : String(q.student_answer);
+
+    let correct = String(q.correct_answer ?? '—');
+    if (isNat && q.answer_min !== null && q.answer_min !== undefined
+        && q.answer_max !== null && q.answer_max !== undefined && q.answer_min !== q.answer_max) {
+        correct = `${q.answer_min} to ${q.answer_max}`;
+    }
+
+    // Question: mock-bank questions are an image only (their question_text is
+    // just the file name); legacy questions have text and maybe an image.
+    let body = '';
+    if (attemptKind !== 'mock' && q.question_text) {
+        body += `<div class="q-detail-text">${escHtml(q.question_text)}</div>`;
+    }
+    if (q.image_url) {
+        body += `<img class="q-detail-image" src="${escHtml(assetUrl(q.image_url))}" alt="Question ${index + 1}"
+            style="margin-top:${body ? '10px' : '0'}">`;
+    }
+    if (!body) body = '<p class="sub-text">No question stored.</p>';
+
+    let options = '';
+    if (!isNat) {
+        let opts = q.options;
+        if (typeof opts === 'string') { try { opts = JSON.parse(opts); } catch { opts = null; } }
+        let entries = opts && typeof opts === 'object' ? Object.entries(opts) : [];
+        // Bank questions print their options inside the image.
+        if (!entries.length) entries = ['A', 'B', 'C', 'D'].map(k => [k, null]);
+
+        const keys = String(q.correct_answer || '').toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+        const isKey = k => keys.includes(String(k).toUpperCase());
+        const isGiven = k => given !== null && String(k).toUpperCase() === given.toUpperCase();
+
+        options = `
+            <h4 class="detail-subhead">Options</h4>
+            ${entries.map(([key, value]) => {
+                const cls = isKey(key) ? 'correct' : (isGiven(key) ? 'wrong' : 'option');
+                let label = '';
+                if (value !== null && value !== undefined && value !== '') {
+                    label = isImageValue(value)
+                        ? `<img class="q-detail-image" src="${escHtml(assetUrl(value))}" alt="Option ${escHtml(key)}" style="max-height:120px;margin-top:4px">`
+                        : escHtml(String(value));
+                }
+                const tags = [
+                    isKey(key) ? '<span class="badge badge-success">Correct answer</span>' : '',
+                    isGiven(key) ? '<span class="badge badge-info">Selected</span>' : ''
+                ].join(' ');
+                return `
+                    <div class="q-answer-row ${cls}">
+                        <div class="q-status-dot"></div>
+                        <div class="q-text"><strong>${escHtml(key)} ${tags}</strong>${label}</div>
+                    </div>`;
+            }).join('')}`;
+    }
+
+    content.innerHTML = `
+        <div class="detail-meta-grid">
+            <div class="detail-meta-item"><div class="meta-label">Selected</div>
+                <div class="meta-value">${given === null ? 'Not answered' : escHtml(given)}</div></div>
+            <div class="detail-meta-item"><div class="meta-label">Correct answer</div>
+                <div class="meta-value">${escHtml(correct)}</div></div>
+            <div class="detail-meta-item"><div class="meta-label">Marks</div>
+                <div class="meta-value">${fmtMarks(q.marks_awarded)}</div></div>
+        </div>
+
+        <h4 class="detail-subhead">Question</h4>
+        ${body}
+        ${options}
+    `;
+    if (!panel.open) panel.showModal();
+    content.scrollTop = 0;
+}
+
 async function openQuestionDetail(qid) {
     const panel = document.getElementById('questionDetail');
     const content = document.getElementById('questionDetailContent');
@@ -1467,6 +1641,7 @@ async function openQuestionDetail(qid) {
     document.querySelectorAll('#questionsTableBody tr.selected').forEach(tr => tr.classList.remove('selected'));
     document.querySelector(`#questionsTableBody tr[data-qid="${CSS.escape(qid)}"]`)?.classList.add('selected');
 
+    document.getElementById('questionDetailTitle').textContent = 'Question detail';
     content.innerHTML = '<div class="loading-spinner"><div class="spinner"></div><p>Loading question…</p></div>';
     if (!panel.open) panel.showModal();
     panel.dataset.loading = qid;
