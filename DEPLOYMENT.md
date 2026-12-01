@@ -573,6 +573,24 @@ UPDATE console_admins SET is_active = FALSE WHERE email = 'a.coordinator@iitgn.a
 DELETE FROM console_admins WHERE email = 'a.coordinator@iitgn.ac.in';                   -- remove
 ```
 
+### Trying a test (demo mode)
+
+An admin can sit any test exactly as a student would, without being on the
+roster: **Admin console → Try a test**, then **Try** next to a department mock or
+company mock (inactive and not-yet-open company mocks are listed too, so a test
+can be checked before students see it). For a company mock that gives each
+student their own department's paper, pick which department's paper to try.
+
+The demo uses the real exam page: clock, autosave, fullscreen proctoring and
+grading, and ends with the score. A company mock's minimum time before submit
+is not applied to a demo.
+
+Demo attempts are stored in their own tables (`Demo_Attempts`,
+`Demo_Attempt_Questions`), so they never appear in student lists, figures,
+results, exports, warnings or the HOD console, and they do not lock a company
+mock for editing or stop it being deleted. Starting a new demo discards that
+admin's previous one.
+
 ### Heads of department (HOD console)
 
 A head of department gets the same console as an admin, limited to the students

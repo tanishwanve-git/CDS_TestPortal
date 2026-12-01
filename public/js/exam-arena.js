@@ -20,7 +20,28 @@ const API_BASE = `${BASE_PATH}/api`;
 
 // `let`: replaced by the fresh session token the server sends with the paper.
 let token = localStorage.getItem('token');
-const attemptId = localStorage.getItem('currentAttemptId');
+
+// Demo mode: an admin trying a test from the console opens this page as
+// exam-arena.html?demo=<id>. Same exam, but the attempt lives in the admin
+// API's demo store, and "home" is the console rather than the dashboard. A
+// student's own currentAttemptId is never read or touched in demo mode.
+const DEMO_ID = new URLSearchParams(window.location.search).get('demo');
+const IS_DEMO = Boolean(DEMO_ID);
+const attemptId = IS_DEMO ? DEMO_ID : localStorage.getItem('currentAttemptId');
+const ATTEMPT_API = IS_DEMO ? `${API_BASE}/admin/demo/attempt` : `${API_BASE}/tests/mock/attempt`;
+const HOME_URL = IS_DEMO ? `${BASE_PATH}/admin` : `${BASE_PATH}/dashboard.html`;
+
+// Where an already-submitted attempt goes: the student's review page, or for a
+// demo, back to the console.
+function leaveSubmittedAttempt() {
+    if (IS_DEMO) {
+        window.location.href = HOME_URL;
+        return;
+    }
+    localStorage.removeItem('currentAttemptId');
+    localStorage.setItem('reviewAttemptId', attemptId);
+    window.location.href = `${BASE_PATH}/exam-review.html`;
+}
 
 // ---------- State ----------
 let attempt = null;
@@ -41,7 +62,7 @@ let submitUnlockAt = 0;   // epoch ms; 0 = no lock
 // ---------- Local cache ----------
 // Answers live on the server, but a copy in sessionStorage means a reload inside
 // a flaky network still shows what was typed.
-const ANSWERS_KEY = `mockAnswers_${attemptId}`;
+const ANSWERS_KEY = IS_DEMO ? `demoAnswers_${attemptId}` : `mockAnswers_${attemptId}`;
 
 // ---------- Proctoring ----------
 // A single fullscreen exit / tab switch only shows a warning — it does not by
@@ -101,7 +122,7 @@ async function handleViolation() {
 
     let count = violationCount + 1; // optimistic fallback if the request below fails
     try {
-        const res = await fetch(`${API_BASE}/tests/mock/attempt/${attemptId}/violation`, {
+        const res = await fetch(`${ATTEMPT_API}/${attemptId}/violation`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -200,7 +221,7 @@ let heartbeatIntervalId = null;
 async function sendHeartbeat() {
     if (isSubmitting || !isCompliant()) return;
     try {
-        const res = await fetch(`${API_BASE}/tests/mock/attempt/${attemptId}/heartbeat`, {
+        const res = await fetch(`${ATTEMPT_API}/${attemptId}/heartbeat`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -210,9 +231,7 @@ async function sendHeartbeat() {
             stopHeartbeat();
             removeSecurityListeners();
             isSubmitting = true;
-            localStorage.removeItem('currentAttemptId');
-            localStorage.setItem('reviewAttemptId', attemptId);
-            window.location.href = `${BASE_PATH}/exam-review.html`;
+            leaveSubmittedAttempt();
             return;
         }
         if (res.ok) {
@@ -252,20 +271,18 @@ function removeSecurityListeners() {
 // ---------- Boot ----------
 document.addEventListener('DOMContentLoaded', async () => {
     if (!token || !attemptId) {
-        window.location.href = `${BASE_PATH}/dashboard.html`;
+        window.location.href = HOME_URL;
         return;
     }
 
     try {
-        const res = await fetch(`${API_BASE}/tests/mock/attempt/${attemptId}`, {
+        const res = await fetch(`${ATTEMPT_API}/${attemptId}`, {
             headers: { 'Authorization': `Bearer ${token}` }
         });
 
         if (res.status === 409) {
             // Already submitted — send them to the review rather than a dead page.
-            localStorage.removeItem('currentAttemptId');
-            localStorage.setItem('reviewAttemptId', attemptId);
-            window.location.href = `${BASE_PATH}/exam-review.html`;
+            leaveSubmittedAttempt();
             return;
         }
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'Could not load the exam');
@@ -298,7 +315,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (!flatQuestions.length) throw new Error('This attempt has no questions');
 
-        document.getElementById('testTitle').innerText = attempt.title;
+        document.getElementById('testTitle').innerText = IS_DEMO ? `Demo: ${attempt.title}` : attempt.title;
         document.getElementById('qOfTotal').innerText = `of ${flatQuestions.length}`;
 
         deadline = Date.now() + attempt.seconds_remaining * 1000;
@@ -339,7 +356,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     } catch (err) {
         alert('Error loading exam: ' + err.message);
-        window.location.href = `${BASE_PATH}/dashboard.html`;
+        window.location.href = HOME_URL;
     }
 });
 
@@ -519,7 +536,7 @@ function queueAutosave(questionId, value) {
 async function saveAnswer(questionId, value) {
     const note = document.getElementById('autosaveNote');
     try {
-        const res = await fetch(`${API_BASE}/tests/mock/attempt/${attemptId}/answer`, {
+        const res = await fetch(`${ATTEMPT_API}/${attemptId}/answer`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ questionId, answer: value })
@@ -634,8 +651,13 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     document.getElementById('backToDashboardBtn').onclick = () => {
-        window.location.href = `${BASE_PATH}/dashboard.html`;
+        window.location.href = HOME_URL;
     };
+    if (IS_DEMO) {
+        // A demo has no student review page; the result modal's score is it.
+        document.getElementById('backToDashboardBtn').innerText = 'Back to console';
+        document.getElementById('reviewAttemptBtn').style.display = 'none';
+    }
 
     document.getElementById('reviewAttemptBtn').onclick = () => {
         localStorage.setItem('reviewAttemptId', attemptId);
@@ -655,7 +677,7 @@ async function performSubmit(auto) {
     if (btn) { btn.disabled = true; btn.innerText = 'Submitting…'; }
 
     try {
-        const res = await fetch(`${API_BASE}/tests/mock/attempt/${attemptId}/submit`, {
+        const res = await fetch(`${ATTEMPT_API}/${attemptId}/submit`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({
@@ -674,7 +696,7 @@ async function performSubmit(auto) {
         }
 
         sessionStorage.removeItem(ANSWERS_KEY);
-        localStorage.removeItem('currentAttemptId');
+        if (!IS_DEMO) localStorage.removeItem('currentAttemptId');
 
         document.getElementById('scoreDisplay').innerText =
             `${formatScore(data.score)} / ${formatScore(data.maxScore)}`;

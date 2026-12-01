@@ -333,6 +333,45 @@ async function initTables(pool) {
         await pool.query('ALTER TABLE Exam_Attempts ADD COLUMN instructions_accepted_at DATETIME NULL;');
     } catch (e) { /* column already exists */ }
 
+    // ── Demo attempts ─────────────────────────────────────────────────────
+    // An admin trying a test ("Try a test" in the console). These mirror
+    // Exam_Attempts / Attempt_Questions but live in their own tables, so no
+    // student list, figure, results page or export can ever include them.
+    await pool.query(`CREATE TABLE IF NOT EXISTS Demo_Attempts (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        admin_email VARCHAR(255) NOT NULL,
+        exam_id INT NOT NULL,
+        paper_key VARCHAR(20) NULL,
+        status ENUM('in_progress','submitted') NOT NULL DEFAULT 'in_progress',
+        total_questions INT NOT NULL DEFAULT 0,
+        max_score DECIMAL(8,2) NOT NULL DEFAULT 0,
+        score DECIMAL(8,2) NULL,
+        total_answered INT NULL,
+        total_correct INT NULL,
+        total_wrong INT NULL,
+        time_taken_seconds INT NULL,
+        violation_count INT NOT NULL DEFAULT 0,
+        auto_submitted TINYINT(1) NOT NULL DEFAULT 0,
+        started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        submitted_at DATETIME NULL,
+        FOREIGN KEY (exam_id) REFERENCES Mock_Exams(id) ON DELETE CASCADE,
+        KEY idx_demo_admin (admin_email)
+    )`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS Demo_Attempt_Questions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        attempt_id INT NOT NULL,
+        question_id INT NOT NULL,
+        section_name VARCHAR(150) NOT NULL,
+        section_order INT NOT NULL DEFAULT 0,
+        position INT NOT NULL,
+        submitted_answer VARCHAR(255) NULL,
+        is_correct TINYINT(1) NULL,
+        marks_awarded DECIMAL(6,2) NULL,
+        FOREIGN KEY (attempt_id) REFERENCES Demo_Attempts(id) ON DELETE CASCADE,
+        FOREIGN KEY (question_id) REFERENCES Question_Bank(id) ON DELETE CASCADE,
+        UNIQUE KEY uq_demo_attempt_position (attempt_id, position)
+    )`);
+
     // Who may see a company mock, by roll number.
     await pool.query(`CREATE TABLE IF NOT EXISTS Company_Mock_Eligible (
         id INT AUTO_INCREMENT PRIMARY KEY,

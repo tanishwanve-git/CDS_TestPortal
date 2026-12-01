@@ -256,6 +256,7 @@ const sectionTitles = {
     company:   ['Company mocks', 'Roll-number-only mock tests with a fixed window'],
     departments: ['Departments & HODs', 'Who heads each department, and what their console covers'],
     admins:    ['Admins', 'Who has full access to this console'],
+    demo:      ['Try a test', 'Sit any mock test as a student would'],
     coverage:  ['Mock coverage', 'Who has sat each mock exam, and who has not'],
     tests:     ['Tests',     'Test-level statistics and details'],
     attempts:  ['Attempts',  'Per-student test attempt history'],
@@ -296,6 +297,7 @@ function refreshCurrentSection() {
         case 'company':   loadCompanyMocks(); break;
         case 'departments': loadDepartments(); break;
         case 'admins':    loadAdmins(); break;
+        case 'demo':      loadDemoExams(); break;
         case 'coverage':  loadCoverage(); break;
         case 'tests':     loadTests(); break;
         case 'attempts':  loadAttempts(pages.attempts); break;
@@ -1034,6 +1036,78 @@ async function loadAdmins() {
             <h3>No admins yet</h3><p>Add one with the form above.</p></div></td></tr>`;
     } catch (e) {
         tbody.innerHTML = `<tr><td colspan="4" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
+    }
+}
+
+// ── Try a test (admin only) ──────────────────────────────────────────────────
+
+const PAGE_BASE = subpathMatch ? subpathMatch[1] : '';
+
+async function loadDemoExams() {
+    const tbody = document.getElementById('demoTableBody');
+    tbody.innerHTML = `<tr><td colspan="5" class="loading-spinner"><div class="spinner"></div>Loading…</td></tr>`;
+    try {
+        const { exams } = await apiFetch('/demo/exams');
+        if (!exams.length) {
+            tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No tests yet</h3></div></td></tr>`;
+            return;
+        }
+        tbody.innerHTML = exams.map(e => {
+            // A company mock that gives each student their own department's
+            // paper needs one picked; any other test has just one paper.
+            let paper = '—';
+            if (e.papers.length > 1) {
+                paper = `<select class="filter-select" id="demoPaper-${e.id}" aria-label="Paper for ${escHtml(e.title)}">
+                    ${e.papers.map(k => `<option value="${escHtml(k)}">${escHtml(k)}</option>`).join('')}
+                </select>`;
+            } else if (e.papers.length === 1) {
+                paper = escHtml(e.papers[0]);
+            }
+            return `
+            <tr>
+                <td>
+                    <div class="name-cell">${escHtml(e.title)}</div>
+                    <div class="sub-text">${e.kind === 'company' ? 'Company mock' : 'Department mock'}${e.is_active ? '' : ' · Inactive'}</div>
+                </td>
+                <td>${e.total_questions}</td>
+                <td>${e.duration_minutes} min</td>
+                <td>${paper}</td>
+                <td>
+                    <button type="button" class="btn btn-primary btn-sm"
+                        onclick="tryTest(${e.id}, this)">Try</button>
+                </td>
+            </tr>`;
+        }).join('');
+    } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="5" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
+    }
+}
+
+async function tryTest(examId, btn) {
+    const paperKey = document.getElementById(`demoPaper-${examId}`)?.value;
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    try {
+        const data = await apiFetch('/demo/start', {
+            method: 'POST',
+            body: JSON.stringify({ exam_id: examId, paper_key: paperKey })
+        });
+        if (data.session_token) {
+            token = data.session_token;
+            localStorage.setItem('token', token);
+        }
+        // Fullscreen must follow the click, as on the student dashboard. If the
+        // browser refuses, the exam page asks for it instead.
+        try {
+            const el = document.documentElement;
+            if (el.requestFullscreen) await el.requestFullscreen();
+            else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+        } catch { /* the exam page prompts */ }
+        window.location.href = `${PAGE_BASE}/exam-arena.html?demo=${encodeURIComponent(data.attemptId)}`;
+    } catch (err) {
+        showToast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Try';
     }
 }
 

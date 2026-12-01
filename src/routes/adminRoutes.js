@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
 const companyMockController = require('../controllers/companyMockController');
+const demoController = require('../controllers/demoController');
+const mockController = require('../controllers/mockController');
 const { consoleProtect, adminOnly } = require('../middlewares/adminMiddleware');
 
 // Every route below is open to admins (ADMIN_EMAILS or console_admins) and to heads of department
@@ -51,6 +53,16 @@ router.get('/company-mocks/:id', consoleProtect, companyMockController.getCompan
 router.get('/company-mocks/:id/export', consoleProtect, companyMockController.exportCompanyMock);
 router.put('/company-mocks/:id', consoleProtect, adminOnly, companyMockController.updateCompanyMock);
 router.delete('/company-mocks/:id', consoleProtect, adminOnly, companyMockController.deleteCompanyMock);
+
+// Try a test (demo mode) — admin only. A demo attempt runs through the same
+// exam flow as a student's but is stored apart, so it never appears in any
+// list, figure or export.
+router.get('/demo/exams', consoleProtect, adminOnly, demoController.listExams);
+router.post('/demo/start', consoleProtect, adminOnly, demoController.start);
+router.get('/demo/attempt/:attemptId', consoleProtect, adminOnly, mockController.demo.getAttempt);
+router.post('/demo/attempt/:attemptId/answer', consoleProtect, adminOnly, mockController.demo.saveAnswer);
+router.post('/demo/attempt/:attemptId/violation', consoleProtect, adminOnly, mockController.demo.logViolation);
+router.post('/demo/attempt/:attemptId/submit', consoleProtect, adminOnly, mockController.demo.submitAttempt);
 
 // Tests
 router.get('/tests', consoleProtect, adminController.getTests);

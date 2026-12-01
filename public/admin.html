@@ -61,6 +61,7 @@
                 <div class="nav-item" data-section="departments" id="nav-departments" data-admin-only>Departments &amp; HODs</div>
                 <div class="nav-item" data-section="admins" id="nav-admins" data-admin-only>Admins</div>
                 <div class="nav-item" data-section="company" id="nav-company">Company mocks</div>
+                <div class="nav-item" data-section="demo" id="nav-demo" data-admin-only>Try a test</div>
                 <div class="nav-item" data-section="coverage" id="nav-coverage">Mock coverage</div>
                 <div class="nav-item" data-section="tests" id="nav-tests">Tests</div>
                 <div class="nav-item" data-section="attempts" id="nav-attempts">Attempts</div>
@@ -855,6 +856,42 @@
                         </div>
                     </div>
 
+                </section>
+
+                <!-- ══════════════════════════════════════════════
+                     TRY A TEST (admin only)
+                ══════════════════════════════════════════════ -->
+                <section class="admin-section" id="section-demo" data-admin-only>
+                    <div class="admin-card">
+                        <div class="admin-card-header">
+                            <div class="admin-card-title">Tests</div>
+                        </div>
+                        <div class="admin-card-body" style="padding:0;">
+                            <p class="muted" style="font-size:13px; margin:0; padding:12px 16px;">
+                                Demo attempts are kept out of all student data and results.
+                            </p>
+                            <div class="admin-table-wrap">
+                                <table class="admin-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Test</th>
+                                            <th>Questions</th>
+                                            <th>Duration</th>
+                                            <th>Paper</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="demoTableBody">
+                                        <tr>
+                                            <td colspan="5" class="loading-spinner">
+                                                <div class="spinner"></div>Loading…
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
                 </section>
 
                 <!-- ══════════════════════════════════════════════

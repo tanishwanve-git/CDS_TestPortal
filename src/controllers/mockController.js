@@ -20,6 +20,31 @@ const { renewSession } = require('../utils/session');
  * makes a refresh mid-exam safe.
  */
 
+/**
+ * Where an attempt lives. A student's attempts are in Exam_Attempts; an admin's
+ * demo attempts ("Try a test") are in Demo_Attempts, which no report, list or
+ * export reads. The exam flow below (paper, autosave, proctoring, grading) is
+ * the same for both; only the tables and the owner check differ. Table names
+ * here are constants, never user input.
+ */
+const STORES = {
+    student: {
+        attempts: 'Exam_Attempts',
+        questions: 'Attempt_Questions',
+        ownerColumn: 'student_id',
+        owner: req => req.user.id,
+        demo: false
+    },
+    demo: {
+        attempts: 'Demo_Attempts',
+        questions: 'Demo_Attempt_Questions',
+        ownerColumn: 'admin_email',
+        owner: req => String(req.user.email || '').toLowerCase(),
+        demo: true
+    }
+};
+exports.STORES = STORES;
+
 // A short grace period past the deadline so a submit fired by the client's own
 // expiring timer isn't rejected by a slightly faster server clock.
 const SUBMIT_GRACE_SECONDS = 30;
@@ -70,7 +95,8 @@ function startedAtMs(attempt) {
  * absorbs the gap between the browser's countdown and the server clock.
  */
 function submitLockSeconds(attempt) {
-    if (attempt.kind !== 'company') return 0;
+    // A demo is for seeing the test, not for sitting out its minimum time.
+    if (attempt.is_demo || attempt.kind !== 'company') return 0;
     const minMs = (Number(attempt.min_submit_minutes) || 0) * 60 * 1000;
     if (minMs <= 0) return 0;
     const left = startedAtMs(attempt) + minMs - 2000 - Date.now();
@@ -274,7 +300,9 @@ exports.startAttempt = async (req, res) => {
 // ---------------------------------------------------------------------------
 // GET /api/tests/mock/attempt/:attemptId  — the paper, without any answer key
 // ---------------------------------------------------------------------------
-exports.getAttempt = async (req, res) => {
+exports.getAttempt = (req, res) => getAttemptIn(STORES.student, req, res);
+
+async function getAttemptIn(store, req, res) {
     try {
         const pool = await getPool;
         const attemptId = parseInt(req.params.attemptId, 10);
@@ -282,12 +310,13 @@ exports.getAttempt = async (req, res) => {
         const [[attempt]] = await pool.query(
             `SELECT a.*, UNIX_TIMESTAMP(a.started_at) * 1000 AS started_at_ms,
                     e.title, e.code, e.duration_minutes, e.description, e.kind, e.min_submit_minutes
-             FROM Exam_Attempts a JOIN Mock_Exams e ON e.id = a.exam_id
-             WHERE a.id = ? AND a.student_id = ?`,
-            [attemptId, req.user.id]
+             FROM ${store.attempts} a JOIN Mock_Exams e ON e.id = a.exam_id
+             WHERE a.id = ? AND a.${store.ownerColumn} = ?`,
+            [attemptId, store.owner(req)]
         );
 
         if (!attempt) return res.status(404).json({ message: 'Attempt not found' });
+        attempt.is_demo = store.demo;
         if (attempt.status === 'submitted') {
             return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
         }
@@ -306,14 +335,14 @@ exports.getAttempt = async (req, res) => {
                 allowClientAnswers: false,
                 violationCount: attempt.violation_count,
                 autoSubmitted: true
-            });
+            }, store);
             return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
         }
 
         const [rows] = await pool.query(
             `SELECT aq.position, aq.section_name, aq.section_order, aq.submitted_answer,
                     qb.id AS question_id, qb.image_url, qb.question_type, qb.marks, qb.negative_marks
-             FROM Attempt_Questions aq
+             FROM ${store.questions} aq
              JOIN Question_Bank qb ON qb.id = aq.question_id
              WHERE aq.attempt_id = ?
              ORDER BY aq.section_order, aq.position`,
@@ -367,8 +396,9 @@ exports.getAttempt = async (req, res) => {
                 violation_count: attempt.violation_count || 0,
                 // Company mocks: seconds until the student may submit by hand
                 // (0 = now). The arena keeps its Submit button off until then.
-                min_submit_minutes: attempt.kind === 'company' ? (attempt.min_submit_minutes || 0) : 0,
-                min_submit_seconds_remaining: submitLockSeconds(attempt)
+                min_submit_minutes: attempt.kind === 'company' && !store.demo ? (attempt.min_submit_minutes || 0) : 0,
+                min_submit_seconds_remaining: submitLockSeconds(attempt),
+                is_demo: store.demo
             },
             sections,
             savedAnswers
@@ -377,20 +407,22 @@ exports.getAttempt = async (req, res) => {
         console.error('Get Attempt Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
-};
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/tests/mock/attempt/:attemptId/answer  — autosave a single answer
 // ---------------------------------------------------------------------------
-exports.saveAnswer = async (req, res) => {
+exports.saveAnswer = (req, res) => saveAnswerIn(STORES.student, req, res);
+
+async function saveAnswerIn(store, req, res) {
     try {
         const pool = await getPool;
         const attemptId = parseInt(req.params.attemptId, 10);
         const { questionId, answer } = req.body;
 
         const [[attempt]] = await pool.query(
-            `SELECT id, status FROM Exam_Attempts WHERE id = ? AND student_id = ?`,
-            [attemptId, req.user.id]
+            `SELECT id, status FROM ${store.attempts} WHERE id = ? AND ${store.ownerColumn} = ?`,
+            [attemptId, store.owner(req)]
         );
         if (!attempt) return res.status(404).json({ message: 'Attempt not found' });
         if (attempt.status !== 'in_progress') {
@@ -402,7 +434,7 @@ exports.saveAnswer = async (req, res) => {
             : String(answer).trim().slice(0, 255);
 
         await pool.query(
-            'UPDATE Attempt_Questions SET submitted_answer = ? WHERE attempt_id = ? AND question_id = ?',
+            `UPDATE ${store.questions} SET submitted_answer = ? WHERE attempt_id = ? AND question_id = ?`,
             [value, attemptId, questionId]
         );
 
@@ -411,7 +443,7 @@ exports.saveAnswer = async (req, res) => {
         console.error('Save Answer Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
-};
+}
 
 /**
  * Grades an attempt's Attempt_Questions against the Question_Bank answer key
@@ -425,12 +457,12 @@ exports.saveAnswer = async (req, res) => {
  * passes false so a finalize triggered by getAttempt can only ever use what
  * was already safely saved to the server, never anything the caller supplies.
  */
-async function gradeAndFinalize(pool, attempt, { clientAnswers = {}, allowClientAnswers, violationCount, autoSubmitted }) {
+async function gradeAndFinalize(pool, attempt, { clientAnswers = {}, allowClientAnswers, violationCount, autoSubmitted }, store = STORES.student) {
     const [rows] = await pool.query(
         `SELECT aq.id AS row_id, aq.question_id, aq.submitted_answer,
                 qb.question_type, qb.correct_answer, qb.answer_min, qb.answer_max,
                 qb.marks, qb.negative_marks
-         FROM Attempt_Questions aq
+         FROM ${store.questions} aq
          JOIN Question_Bank qb ON qb.id = aq.question_id
          WHERE aq.attempt_id = ?`,
         [attempt.id]
@@ -477,13 +509,13 @@ async function gradeAndFinalize(pool, attempt, { clientAnswers = {}, allowClient
 
         for (const [rowId, answer, correct, awarded] of updates) {
             await conn.query(
-                'UPDATE Attempt_Questions SET submitted_answer = ?, is_correct = ?, marks_awarded = ? WHERE id = ?',
+                `UPDATE ${store.questions} SET submitted_answer = ?, is_correct = ?, marks_awarded = ? WHERE id = ?`,
                 [answer, correct, awarded, rowId]
             );
         }
 
         await conn.query(
-            `UPDATE Exam_Attempts
+            `UPDATE ${store.attempts}
              SET status = 'submitted', score = ?, total_answered = ?, total_correct = ?,
                  total_wrong = ?, time_taken_seconds = ?, violation_count = ?,
                  auto_submitted = ?, submitted_at = NOW()
@@ -492,8 +524,10 @@ async function gradeAndFinalize(pool, attempt, { clientAnswers = {}, allowClient
              violationCount, autoSubmitted ? 1 : 0, attempt.id]
         );
 
-        // Keep the existing proctoring log working for mock attempts too.
-        if (violationCount > 0) {
+        // Keep the existing proctoring log working for mock attempts too. A
+        // demo's violations stay on the demo attempt: the Warnings page is
+        // about students.
+        if (violationCount > 0 && !store.demo) {
             await conn.query(
                 `INSERT INTO Test_Violations (student_id, test_id, attempt_id, result_id, violation_type, violation_count, auto_submitted)
                  VALUES (?, NULL, ?, NULL, 'tab_switch_or_fullscreen_exit', ?, ?)`,
@@ -528,34 +562,38 @@ async function gradeAndFinalize(pool, attempt, { clientAnswers = {}, allowClient
 // (or a closed tab) and getAttempt/submitAttempt above trust the server's
 // number, not whatever the client happens to send.
 // ---------------------------------------------------------------------------
-exports.logViolation = async (req, res) => {
+exports.logViolation = (req, res) => logViolationIn(STORES.student, req, res);
+
+async function logViolationIn(store, req, res) {
     try {
         const pool = await getPool;
         const attemptId = parseInt(req.params.attemptId, 10);
 
         const [result] = await pool.query(
-            `UPDATE Exam_Attempts SET violation_count = violation_count + 1
-             WHERE id = ? AND student_id = ? AND status = 'in_progress'`,
-            [attemptId, req.user.id]
+            `UPDATE ${store.attempts} SET violation_count = violation_count + 1
+             WHERE id = ? AND ${store.ownerColumn} = ? AND status = 'in_progress'`,
+            [attemptId, store.owner(req)]
         );
         if (!result.affectedRows) {
             return res.status(404).json({ message: 'Attempt not found or already submitted' });
         }
 
         const [[row]] = await pool.query(
-            'SELECT violation_count FROM Exam_Attempts WHERE id = ?', [attemptId]
+            `SELECT violation_count FROM ${store.attempts} WHERE id = ?`, [attemptId]
         );
         res.json({ violation_count: row.violation_count });
     } catch (error) {
         console.error('Log Violation Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
-};
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/tests/mock/attempt/:attemptId/submit  — grade and close
 // ---------------------------------------------------------------------------
-exports.submitAttempt = async (req, res) => {
+exports.submitAttempt = (req, res) => submitAttemptIn(STORES.student, req, res);
+
+async function submitAttemptIn(store, req, res) {
     try {
         const pool = await getPool;
         const attemptId = parseInt(req.params.attemptId, 10);
@@ -564,12 +602,13 @@ exports.submitAttempt = async (req, res) => {
         const [[attempt]] = await pool.query(
             `SELECT a.*, UNIX_TIMESTAMP(a.started_at) * 1000 AS started_at_ms,
                     e.duration_minutes, e.kind, e.min_submit_minutes
-             FROM Exam_Attempts a
+             FROM ${store.attempts} a
              JOIN Mock_Exams e ON e.id = a.exam_id
-             WHERE a.id = ? AND a.student_id = ?`,
-            [attemptId, req.user.id]
+             WHERE a.id = ? AND a.${store.ownerColumn} = ?`,
+            [attemptId, store.owner(req)]
         );
         if (!attempt) return res.status(404).json({ message: 'Attempt not found' });
+        attempt.is_demo = store.demo;
         if (attempt.status === 'submitted') {
             return res.status(409).json({ message: 'This attempt has already been submitted', attemptId });
         }
@@ -606,7 +645,7 @@ exports.submitAttempt = async (req, res) => {
             allowClientAnswers: !expired,
             violationCount: finalViolationCount,
             autoSubmitted: Boolean(auto_submitted) || finalViolationCount >= 2
-        });
+        }, store);
 
         res.json({
             message: 'Attempt submitted and graded successfully',
@@ -618,6 +657,14 @@ exports.submitAttempt = async (req, res) => {
         console.error('Submit Attempt Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
+}
+
+// The same flow for an admin's demo attempt (routes under /api/admin/demo).
+exports.demo = {
+    getAttempt: (req, res) => getAttemptIn(STORES.demo, req, res),
+    saveAnswer: (req, res) => saveAnswerIn(STORES.demo, req, res),
+    logViolation: (req, res) => logViolationIn(STORES.demo, req, res),
+    submitAttempt: (req, res) => submitAttemptIn(STORES.demo, req, res)
 };
 
 // ---------------------------------------------------------------------------
