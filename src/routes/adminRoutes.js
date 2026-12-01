@@ -4,7 +4,7 @@ const adminController = require('../controllers/adminController');
 const companyMockController = require('../controllers/companyMockController');
 const { consoleProtect, adminOnly } = require('../middlewares/adminMiddleware');
 
-// Every route below is open to admins (ADMIN_EMAILS) and to heads of department
+// Every route below is open to admins (ADMIN_EMAILS or console_admins) and to heads of department
 // (department_heads). A HOD gets the same screens, but every query is scoped to
 // the students of their own department(s) — see `req.access` in the controller.
 // Routes that also carry `adminOnly` are closed to HODs entirely.
@@ -34,6 +34,12 @@ router.get('/departments', consoleProtect, adminOnly, adminController.getDepartm
 router.post('/hods', consoleProtect, adminOnly, adminController.createHod);
 router.put('/hods/:id', consoleProtect, adminOnly, adminController.updateHod);
 router.delete('/hods/:id', consoleProtect, adminOnly, adminController.deleteHod);
+
+// Console admins — admin only. ADMIN_EMAILS from .env are listed read-only.
+router.get('/admins', consoleProtect, adminOnly, adminController.getAdmins);
+router.post('/admins', consoleProtect, adminOnly, adminController.createAdmin);
+router.put('/admins/:id', consoleProtect, adminOnly, adminController.updateAdmin);
+router.delete('/admins/:id', consoleProtect, adminOnly, adminController.deleteAdmin);
 
 // Company mock tests — admins create and manage them; a HOD sees the list and
 // results of their own students, read-only. Fixed paths before '/:id'.

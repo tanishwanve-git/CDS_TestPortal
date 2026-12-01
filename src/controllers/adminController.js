@@ -1,5 +1,6 @@
 const getPool = require('../config/db');
 const { examServes, departmentsOf } = require('../utils/departments');
+const { envAdminEmails } = require('../middlewares/adminMiddleware');
 
 // ─── Department scoping ──────────────────────────────────────────────────────
 
@@ -94,9 +95,20 @@ function notYourDepartment(req) {
 
 // ─── Who is signed in ────────────────────────────────────────────────────────
 
-exports.getMe = (req, res) => {
+exports.getMe = async (req, res) => {
+    // The console calls /me every time it opens, so this is when an admin added
+    // from the console was last seen there. Failing to record it is not fatal.
+    if (req.access.source === 'db') {
+        try {
+            const pool = await getPool;
+            await pool.query('UPDATE console_admins SET last_login_at = NOW() WHERE id = ?', [req.access.adminId]);
+        } catch (error) {
+            console.error('Admin last-seen update error:', error);
+        }
+    }
     res.json({
         role: req.access.role,
+        admin_source: req.access.source || null,
         email: req.user.email,
         name: req.access.name || null,
         departments: req.access.departments,
@@ -866,6 +878,151 @@ exports.deleteHod = async (req, res) => {
         res.json({ message: 'HOD removed.' });
     } catch (error) {
         console.error('Admin HOD Delete Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
+// ─── Console admins (admin only) ────────────────────────────────────────────
+
+/**
+ * Two kinds of admin are listed:
+ *   - `config`: the ADMIN_EMAILS addresses from .env. Read-only here; they can
+ *     only be changed on the server. They guarantee someone can always get in.
+ *   - `admins`: the console_admins rows, which any admin can add, edit,
+ *     suspend and remove. An address already in ADMIN_EMAILS cannot be added.
+ */
+exports.getAdmins = async (req, res) => {
+    try {
+        const pool = await getPool;
+        const [admins] = await pool.query(`
+            SELECT id, name, email, is_active, added_by, last_login_at, created_at
+              FROM console_admins
+             ORDER BY name
+        `);
+        res.json({
+            me: String(req.user.email || '').toLowerCase(),
+            config: envAdminEmails(),
+            admins
+        });
+    } catch (error) {
+        console.error('Admin List Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
+function parseAdmin(body = {}) {
+    const name = String(body.name ?? '').trim();
+    const email = String(body.email ?? '').trim().toLowerCase();
+    if (!name) return { error: 'Name is required.' };
+    if (name.length > 255) return { error: 'Name must be 255 characters or fewer.' };
+    if (!email) return { error: 'Email is required.' };
+    if (email.length > 255) return { error: 'Email must be 255 characters or fewer.' };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return { error: 'Email does not look like a valid address.' };
+    }
+    // Sign-in accepts @iitgn.ac.in Google accounts only, so any other address
+    // could be saved here but never used.
+    if (!email.endsWith('@iitgn.ac.in')) {
+        return { error: 'Admins sign in with Google, so the email must be an @iitgn.ac.in address.' };
+    }
+    if (envAdminEmails().includes(email)) {
+        return { error: `${email} is already an admin through the server configuration (ADMIN_EMAILS).` };
+    }
+    return { values: { name, email } };
+}
+
+function isSelf(req, email) {
+    return String(email || '').toLowerCase() === String(req.user.email || '').toLowerCase();
+}
+
+exports.createAdmin = async (req, res) => {
+    let values;
+    try {
+        let error;
+        ({ values, error } = parseAdmin(req.body));
+        if (error) return res.status(400).json({ message: error });
+
+        const pool = await getPool;
+        const [result] = await pool.query(
+            `INSERT INTO console_admins (name, email, is_active, added_by) VALUES (?, ?, TRUE, ?)`,
+            [values.name, values.email, String(req.user.email || '').toLowerCase() || null]
+        );
+        const [[admin]] = await pool.query('SELECT * FROM console_admins WHERE id = ?', [result.insertId]);
+        res.status(201).json({ message: `${values.name} is now an admin.`, admin });
+    } catch (error) {
+        if (error.code === 'ER_DUP_ENTRY' && values) {
+            return res.status(409).json({ message: `${values.email} is already on the admin list.` });
+        }
+        console.error('Admin Create Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
+exports.updateAdmin = async (req, res) => {
+    let values;
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!id) return res.status(400).json({ message: 'Invalid admin id.' });
+
+        const pool = await getPool;
+        const [[existing]] = await pool.query('SELECT * FROM console_admins WHERE id = ?', [id]);
+        if (!existing) return res.status(404).json({ message: 'Admin not found.' });
+
+        // A status toggle posts only `is_active`, as on the HOD list.
+        let error;
+        ({ values, error } = parseAdmin({
+            name: req.body.name === undefined ? existing.name : req.body.name,
+            email: req.body.email === undefined ? existing.email : req.body.email
+        }));
+        if (error) return res.status(400).json({ message: error });
+
+        const falsey = [false, 0, '0', 'false', ''];
+        const isActive = req.body.is_active === undefined
+            ? Boolean(existing.is_active)
+            : !falsey.includes(req.body.is_active);
+
+        // Guard against locking yourself out: you cannot suspend yourself or
+        // move your own admin access to another address.
+        if (isSelf(req, existing.email)) {
+            if (!isActive) {
+                return res.status(400).json({ message: 'You cannot suspend your own admin access.' });
+            }
+            if (values.email !== existing.email.toLowerCase()) {
+                return res.status(400).json({ message: 'You cannot change the email of your own admin account.' });
+            }
+        }
+
+        await pool.query(
+            'UPDATE console_admins SET name = ?, email = ?, is_active = ? WHERE id = ?',
+            [values.name, values.email, isActive, id]
+        );
+        const [[admin]] = await pool.query('SELECT * FROM console_admins WHERE id = ?', [id]);
+        res.json({ message: 'Admin updated.', admin });
+    } catch (error) {
+        if (error.code === 'ER_DUP_ENTRY' && values) {
+            return res.status(409).json({ message: `${values.email} is already on the admin list.` });
+        }
+        console.error('Admin Update Error:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+};
+
+exports.deleteAdmin = async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!id) return res.status(400).json({ message: 'Invalid admin id.' });
+
+        const pool = await getPool;
+        const [[existing]] = await pool.query('SELECT email FROM console_admins WHERE id = ?', [id]);
+        if (!existing) return res.status(404).json({ message: 'Admin not found.' });
+        if (isSelf(req, existing.email)) {
+            return res.status(400).json({ message: 'You cannot remove your own admin access.' });
+        }
+
+        await pool.query('DELETE FROM console_admins WHERE id = ?', [id]);
+        res.json({ message: 'Admin removed.' });
+    } catch (error) {
+        console.error('Admin Delete Error:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
 };
