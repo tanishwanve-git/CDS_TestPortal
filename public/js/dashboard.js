@@ -274,6 +274,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.message || 'Could not start the exam');
 
+                    // A fresh sign-in for the length of the exam (see mockController).
+                    if (data.session_token) localStorage.setItem('token', data.session_token);
                     localStorage.setItem('currentAttemptId', String(data.attemptId));
                     localStorage.removeItem('currentTestId');
                     localStorage.removeItem('pendingMockExamId');

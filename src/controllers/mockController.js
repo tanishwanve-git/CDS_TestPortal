@@ -2,6 +2,7 @@ const getPool = require('../config/db');
 const { formatAnswer, isAnswerCorrect } = require('../utils/answerKey');
 const { examServes, studentDepartments } = require('../utils/departments');
 const companyMock = require('./companyMockController');
+const { renewSession } = require('../utils/session');
 
 /**
  * mockController.js — the randomised mock-exam flow.
@@ -200,7 +201,7 @@ exports.startAttempt = async (req, res) => {
             [studentId, examId]
         );
         if (open) {
-            return res.json({ attemptId: open.id, resumed: true });
+            return res.json({ attemptId: open.id, resumed: true, session_token: renewSession(req) });
         }
 
         const [sections] = await pool.query(
@@ -259,7 +260,7 @@ exports.startAttempt = async (req, res) => {
         );
 
         await conn.commit();
-        res.json({ attemptId, resumed: false });
+        res.json({ attemptId, resumed: false, session_token: renewSession(req) });
 
     } catch (error) {
         if (conn) { try { await conn.rollback(); } catch { /* connection already gone */ } }
@@ -347,6 +348,7 @@ exports.getAttempt = async (req, res) => {
         }
 
         res.json({
+            session_token: renewSession(req),
             attempt: {
                 id: attempt.id,
                 exam_id: attempt.exam_id,

@@ -11,8 +11,18 @@
                 var t = localStorage.getItem('theme');
                 if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
             } catch (e) { /* no storage access — falls back to prefers-color-scheme */ }
+            // A saved sign-in is checked before the page shows (js/main.js);
+            // hide the card meanwhile so it doesn't flash before the redirect.
+            try {
+                if (localStorage.getItem('token')) {
+                    document.documentElement.classList.add('session-check');
+                    // Never leave the page blank if the check stalls.
+                    setTimeout(function () { document.documentElement.classList.remove('session-check'); }, 4000);
+                }
+            } catch (e) { /* no storage access — nothing to check */ }
         })();
     </script>
+    <style>.session-check .login-card { visibility: hidden; }</style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sign in | CDS Test Portal</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">

@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'cds_super_secret_key_2026';
+const { JWT_SECRET } = require('../utils/session');
 
 exports.protect = (req, res, next) => {
     let token = req.headers.authorization;

@@ -18,7 +18,8 @@ const subpathMatch = window.location.pathname.match(/^(\/mock[^\/]*)\//);
 const BASE_PATH = subpathMatch ? subpathMatch[1] : '';
 const API_BASE = `${BASE_PATH}/api`;
 
-const token = localStorage.getItem('token');
+// `let`: replaced by the fresh session token the server sends with the paper.
+let token = localStorage.getItem('token');
 const attemptId = localStorage.getItem('currentAttemptId');
 
 // ---------- State ----------
@@ -270,6 +271,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || 'Could not load the exam');
 
         const data = await res.json();
+        // Opening the paper renews the sign-in, so it cannot expire before the
+        // final submit even if the student signed in days ago.
+        if (data.session_token) {
+            token = data.session_token;
+            localStorage.setItem('token', token);
+        }
         attempt = data.attempt;
         sections = data.sections;
 

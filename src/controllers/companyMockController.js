@@ -1,6 +1,7 @@
 const getPool = require('../config/db');
 const cm = require('../utils/companyMock');
 const { sendWorkbook } = require('./adminController');
+const { renewSession } = require('../utils/session');
 
 /**
  * companyMockController.js — company mock tests.
@@ -646,7 +647,7 @@ exports.startCompanyAttempt = async (req, res, pool, examRow) => {
         );
         if (open) {
             await conn.commit();
-            return res.json({ attemptId: open.id, resumed: true });
+            return res.json({ attemptId: open.id, resumed: true, session_token: renewSession(req) });
         }
 
         if (exam.state === 'upcoming') throw new cm.UserError(`This test opens at ${cm.formatIst(exam.starts_at_ms)}.`, 403);
@@ -706,7 +707,7 @@ exports.startCompanyAttempt = async (req, res, pool, examRow) => {
         );
 
         await conn.commit();
-        res.json({ attemptId, resumed: false });
+        res.json({ attemptId, resumed: false, session_token: renewSession(req) });
     } catch (error) {
         if (conn) { try { await conn.rollback(); } catch { /* connection gone */ } }
         handleError(res, error, 'Company Mock Start');
