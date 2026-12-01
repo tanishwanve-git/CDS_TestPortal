@@ -59,6 +59,7 @@
                 <div class="nav-item" data-section="allowlist" id="nav-allowlist">Allow list</div>
                 <!-- Admin only: removed from the page for a head of department. -->
                 <div class="nav-item" data-section="departments" id="nav-departments" data-admin-only>Departments &amp; HODs</div>
+                <div class="nav-item" data-section="admins" id="nav-admins" data-admin-only>Admins</div>
                 <div class="nav-item" data-section="company" id="nav-company">Company mocks</div>
                 <div class="nav-item" data-section="coverage" id="nav-coverage">Mock coverage</div>
                 <div class="nav-item" data-section="tests" id="nav-tests">Tests</div>
@@ -761,6 +762,88 @@
                                         </tr>
                                     </thead>
                                     <tbody id="deptTableBody">
+                                        <tr>
+                                            <td colspan="4" class="loading-spinner">
+                                                <div class="spinner"></div>Loading…
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                </section>
+
+                <!-- ══════════════════════════════════════════════
+                     ADMINS (admin only)
+                ══════════════════════════════════════════════ -->
+                <section class="admin-section" id="section-admins" data-admin-only>
+
+                    <div class="stats-grid" style="grid-template-columns: repeat(3, 1fr);">
+                        <div class="stat-card">
+                            <div class="stat-label">Active admins</div>
+                            <div class="stat-value" id="adminActiveCount">—</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-label">Added in the console</div>
+                            <div class="stat-value" id="adminDbCount">—</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-label">From server config</div>
+                            <div class="stat-value" id="adminEnvCount">—</div>
+                        </div>
+                    </div>
+
+                    <div class="admin-card">
+                        <div class="admin-card-header">
+                            <div class="admin-card-title" id="adminFormTitle">Add an admin</div>
+                            <button type="button" class="btn btn-outline btn-sm" id="adminCancelEdit"
+                                style="display:none;" onclick="resetAdminForm()">Cancel edit</button>
+                        </div>
+                        <div class="admin-card-body">
+                            <p class="muted" style="font-size:13px; margin:0 0 14px;">
+                                An admin signs in with their @iitgn.ac.in Google account and gets the full console:
+                                every department, company mocks, HODs and this list. Changes take effect
+                                immediately; no restart is needed.
+                            </p>
+                            <form class="filter-grid" id="adminForm" style="border-bottom:none; margin-bottom:0;">
+                                <label class="filter-field">
+                                    <span>Name *</span>
+                                    <input type="text" class="filter-input" id="adminFormName" maxlength="255"
+                                        placeholder="Full name" required>
+                                </label>
+                                <label class="filter-field">
+                                    <span>Email *</span>
+                                    <input type="email" class="filter-input" id="adminFormEmail" maxlength="255"
+                                        placeholder="name@iitgn.ac.in" required>
+                                </label>
+                                <div class="filter-field filter-actions">
+                                    <button type="submit" class="btn btn-primary btn-sm"
+                                        id="adminSubmitBtn">Add admin</button>
+                                    <button type="button" class="btn btn-outline btn-sm"
+                                        onclick="resetAdminForm()">Clear</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="admin-card">
+                        <div class="admin-card-header">
+                            <div class="admin-card-title">Admins</div>
+                        </div>
+                        <div class="admin-card-body" style="padding:0;">
+                            <div class="admin-table-wrap">
+                                <table class="admin-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Admin</th>
+                                            <th>Source</th>
+                                            <th>Status</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="adminTableBody">
                                         <tr>
                                             <td colspan="4" class="loading-spinner">
                                                 <div class="spinner"></div>Loading…

@@ -203,8 +203,9 @@ EMAIL_USER=cds.portal@example.edu
 EMAIL_PASS=abcdefghijklmnop
 EMAIL_FROM=CDS Test Portal <cds.portal@example.edu>
 
-# Comma-separated e-mails allowed into /admin. Anyone not listed gets a 403,
-# and the "Admin Console" button stays hidden for them.
+# Comma-separated e-mails that are ALWAYS admins of /admin. Keep at least one
+# here: it is how you get in the first time, and these can't be removed from
+# the console. Further admins can be added in Admin console → Admins.
 ADMIN_EMAILS=coordinator@iitgn.ac.in,ta@iitgn.ac.in
 ```
 
@@ -526,10 +527,37 @@ pm2 restart cds-portal
 
 ### Admin console
 
-`https://mock.example.edu/admin`, restricted to `ADMIN_EMAILS` and to heads of
+`https://mock.example.edu/admin`, restricted to admins and to heads of
 department. It shows student lists, every attempt (legacy and mock), per-question
-responses, proctoring warnings and CSV exports. Changing `ADMIN_EMAILS` requires a
-`pm2 restart`.
+responses, proctoring warnings and CSV exports.
+
+### Admins
+
+There are two kinds of admin, and both get the full console:
+
+| Kind | Where it is managed | Removable from the console? |
+|---|---|---|
+| Server config | `ADMIN_EMAILS` in `.env` | No: edit `.env`, then `pm2 restart cds-portal` |
+| Console | **Admin console → Admins** (stored in the `console_admins` table) | Yes |
+
+To add one, as any admin: **Admin console → Admins**, enter their name and
+`@iitgn.ac.in` e-mail and press **Add admin**. They then sign in on the normal
+login page with that Google account. They do **not** need to be on the student
+allow list. Suspending, restoring or removing an admin takes effect on their next
+click, with no restart.
+
+Safety rules: an admin cannot suspend or remove themselves, or change their own
+e-mail, and `ADMIN_EMAILS` addresses are shown read-only. Keep at least one
+address in `ADMIN_EMAILS` so the console can never be left without an admin.
+If an address is both an admin and a HOD, the admin role wins.
+
+The same can be done in SQL:
+
+```sql
+INSERT INTO console_admins (name, email) VALUES ('A. Coordinator', 'a.coordinator@iitgn.ac.in');
+UPDATE console_admins SET is_active = FALSE WHERE email = 'a.coordinator@iitgn.ac.in';  -- suspend
+DELETE FROM console_admins WHERE email = 'a.coordinator@iitgn.ac.in';                   -- remove
+```
 
 ### Heads of department (HOD console)
 

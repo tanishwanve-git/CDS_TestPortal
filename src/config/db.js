@@ -265,6 +265,20 @@ async function initTables(pool) {
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE KEY uq_head_department (email, department),
             KEY idx_head_email (email)
+        )`,
+        // Console admins added from the admin console. The ADMIN_EMAILS env
+        // variable still works alongside this table: those addresses are always
+        // admins and cannot be removed from the console, so a mistake here can
+        // never lock everyone out.
+        `CREATE TABLE IF NOT EXISTS console_admins (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(255) NOT NULL,
+            email VARCHAR(255) NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            added_by VARCHAR(255) NULL,
+            last_login_at DATETIME NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_console_admin_email (email)
         )`
     ];
 

@@ -201,6 +201,8 @@ function setupApp() {
 
     // Departments panel (admin only; absent from the page for a HOD).
     document.getElementById('hodForm')?.addEventListener('submit', submitHodForm);
+    // Admins panel (admin only; absent from the page for a HOD).
+    document.getElementById('adminForm')?.addEventListener('submit', submitAdminForm);
 
     loadFilterOptions();
 
@@ -253,6 +255,7 @@ const sectionTitles = {
     allowlist: ['Allow list', 'Who is permitted to sign in to the portal'],
     company:   ['Company mocks', 'Roll-number-only mock tests with a fixed window'],
     departments: ['Departments & HODs', 'Who heads each department, and what their console covers'],
+    admins:    ['Admins', 'Who has full access to this console'],
     coverage:  ['Mock coverage', 'Who has sat each mock exam, and who has not'],
     tests:     ['Tests',     'Test-level statistics and details'],
     attempts:  ['Attempts',  'Per-student test attempt history'],
@@ -292,6 +295,7 @@ function refreshCurrentSection() {
         case 'allowlist': loadAllowlist(pages.allowlist); break;
         case 'company':   loadCompanyMocks(); break;
         case 'departments': loadDepartments(); break;
+        case 'admins':    loadAdmins(); break;
         case 'coverage':  loadCoverage(); break;
         case 'tests':     loadTests(); break;
         case 'attempts':  loadAttempts(pages.attempts); break;
@@ -883,6 +887,151 @@ async function loadDepartments() {
                 </td>
             </tr>`;
         }).join('');
+    } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="4" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
+    }
+}
+
+// ── Admins (admin only) ───────────────────────────────────────────────────────
+
+// Console-added admins (editable) and the ADMIN_EMAILS from .env (read-only).
+let adminRows = [];
+let editingAdminId = null;
+
+function resetAdminForm() {
+    editingAdminId = null;
+    ['adminFormName', 'adminFormEmail']
+        .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    document.getElementById('adminFormEmail').disabled = false;
+    document.getElementById('adminFormTitle').textContent = 'Add an admin';
+    document.getElementById('adminSubmitBtn').textContent = 'Add admin';
+    document.getElementById('adminCancelEdit').style.display = 'none';
+}
+
+function editAdmin(id) {
+    const row = adminRows.find(a => a.id === id);
+    if (!row) return;
+    editingAdminId = id;
+    document.getElementById('adminFormName').value = row.name || '';
+    const email = document.getElementById('adminFormEmail');
+    email.value = row.email || '';
+    // The server refuses moving your own access to another address.
+    email.disabled = Boolean(row.is_me);
+    document.getElementById('adminFormTitle').textContent = `Editing ${row.name}`;
+    document.getElementById('adminSubmitBtn').textContent = 'Save changes';
+    document.getElementById('adminCancelEdit').style.display = 'inline-flex';
+    document.getElementById('adminForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function submitAdminForm(e) {
+    e.preventDefault();
+    const val = id => (document.getElementById(id)?.value || '').trim();
+    const body = { name: val('adminFormName'), email: val('adminFormEmail') };
+    const btn = document.getElementById('adminSubmitBtn');
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+
+    try {
+        const editing = editingAdminId;
+        const data = await apiFetch(editing ? `/admins/${editing}` : '/admins', {
+            method: editing ? 'PUT' : 'POST',
+            body: JSON.stringify(body)
+        });
+        showToast(data.message || 'Saved');
+        resetAdminForm();
+        loadAdmins();
+    } catch (err) {
+        showToast(err.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = editingAdminId ? 'Save changes' : 'Add admin';
+    }
+}
+
+async function toggleAdmin(id, makeActive) {
+    const row = adminRows.find(a => a.id === id);
+    if (!makeActive && !confirm(`Suspend ${row ? `${row.name} (${row.email})` : 'this admin'}?\n\nThey will lose console access straight away.`)) return;
+    try {
+        await apiFetch(`/admins/${id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ is_active: makeActive })
+        });
+        showToast(makeActive ? 'Admin access restored' : 'Admin access suspended');
+        loadAdmins();
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+async function removeAdmin(id) {
+    const row = adminRows.find(a => a.id === id);
+    const who = row ? `${row.name} (${row.email})` : 'this admin';
+    if (!confirm(`Remove ${who} from the admins?\n\nThey will lose console access straight away.`)) return;
+    try {
+        const data = await apiFetch(`/admins/${id}`, { method: 'DELETE' });
+        showToast(data.message || 'Removed');
+        loadAdmins();
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+async function loadAdmins() {
+    const tbody = document.getElementById('adminTableBody');
+    tbody.innerHTML = `<tr><td colspan="4" class="loading-spinner"><div class="spinner"></div>Loading…</td></tr>`;
+
+    try {
+        const data = await apiFetch('/admins');
+        const me = data.me || '';
+        const config = data.config || [];
+        adminRows = (data.admins || []).map(a => ({ ...a, is_me: String(a.email).toLowerCase() === me }));
+
+        const isActive = a => Number(a.is_active) === 1;
+        document.getElementById('adminActiveCount').textContent =
+            config.length + adminRows.filter(isActive).length;
+        document.getElementById('adminDbCount').textContent = adminRows.length;
+        document.getElementById('adminEnvCount').textContent = config.length;
+
+        const youBadge = ' <span class="badge badge-info">You</span>';
+
+        const configRows = config.map(email => `
+            <tr>
+                <td><div class="name-cell">${escHtml(email)}${email === me ? youBadge : ''}</div></td>
+                <td><span class="badge badge-neutral">Server config</span>
+                    <div class="sub-text">ADMIN_EMAILS in .env</div></td>
+                <td><span class="badge badge-success">Active</span></td>
+                <td><span class="sub-text">Change on the server</span></td>
+            </tr>`);
+
+        const dbRows = adminRows.map(a => `
+            <tr>
+                <td>
+                    <div class="name-cell">${escHtml(a.name)}${a.is_me ? youBadge : ''}</div>
+                    <div class="sub-text">${escHtml(a.email)} ·
+                        ${a.last_login_at ? `last opened the console ${fmtDate(a.last_login_at)}` : 'never opened the console'}</div>
+                </td>
+                <td><span class="badge badge-accent">Console</span>
+                    <div class="sub-text">${a.added_by ? `added by ${escHtml(a.added_by)}` : ''}
+                        ${a.created_at ? `on ${fmtDate(a.created_at)}` : ''}</div></td>
+                <td>${isActive(a)
+                    ? '<span class="badge badge-success">Active</span>'
+                    : '<span class="badge badge-danger">Suspended</span>'}</td>
+                <td>
+                    <div class="row-actions">
+                        <button type="button" class="btn btn-outline btn-sm"
+                            onclick="editAdmin(${a.id})">Edit</button>
+                        ${a.is_me ? '' : `
+                        <button type="button" class="btn btn-outline btn-sm"
+                            onclick="toggleAdmin(${a.id}, ${!isActive(a)})">${isActive(a) ? 'Suspend' : 'Restore'}</button>
+                        <button type="button" class="btn btn-danger btn-sm"
+                            onclick="removeAdmin(${a.id})">Remove</button>`}
+                    </div>
+                </td>
+            </tr>`);
+
+        const rows = [...configRows, ...dbRows];
+        tbody.innerHTML = rows.length ? rows.join('') : `<tr><td colspan="4"><div class="empty-state">
+            <h3>No admins yet</h3><p>Add one with the form above.</p></div></td></tr>`;
     } catch (e) {
         tbody.innerHTML = `<tr><td colspan="4" class="loading-spinner">Error: ${escHtml(e.message)}</td></tr>`;
     }
